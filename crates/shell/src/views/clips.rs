@@ -6,9 +6,11 @@ use crate::icons::BIG;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::{Align, TextStyle};
+use smooth_core::color::Color;
 use smooth_core::i18n::{plural, tr};
 use smooth_core::stash::{Sort, StashItem, StashKind};
 use smooth_core::{rect, Rect};
+use std::time::Instant;
 
 const PAD: f32 = 18.0;
 const TOP: f32 = 44.0;
@@ -36,17 +38,12 @@ pub fn draw(ui: &mut Ui) {
     let w: f32 = sorts.iter().map(|s| ui.p.measure(&s.0, 12.5, 600) + 26.0).fold(0.0, f32::max) * sorts.len() as f32;
     ui.segments(top.cut_right(w.min(top.w * 0.55)), &sorts);
     top.cut_right(10.0);
-    // What is kept for good stays, so there has to be something else to clear.
-    if st.clips.iter().any(|id| st.stash.get(*id).is_some_and(|i| !i.pinned)) {
-        let b = top.cut_left(TOP);
-        top.cut_left(10.0);
-        // The shape of the field it stands next to.
-        ui.p.fill(b, 14.0, c.well);
-        ui.p.icon(g::DELETE, b, 16.0, c.dim);
-        let clear = tr("Clear everything");
-        // Without words on it, it says them when pointed at.
-        ui.spot(b, clear, 14.0, Act::StashClear).tip = Some(clear.to_string());
-    }
+    let b = top.cut_left(TOP);
+    top.cut_left(10.0);
+    // The shape of the field it stands next to.
+    ui.p.fill(b, 14.0, c.well);
+    ui.p.icon(g::BACK, b, 16.0, c.dim);
+    ui.spot(b, tr("Back"), 14.0, Act::Open(What::Home)).tip = Some(tr("Back").into());
     ui.field(top, Field::Clips, tr("Search what you copied"), Some(g::SEARCH), 15.0);
     a.cut_top(12.0);
 
@@ -55,13 +52,20 @@ pub fn draw(ui: &mut Ui) {
     let n = plural(st.clips.len() as u64, "item", "items");
     let w = ui.p.measure(&n, 11.5, 400) + 4.0;
     ui.right(&n, foot.cut_right(w), 11.5, 400, c.faint);
-    for (key, what) in [("Enter", tr("Paste")), ("Ctrl + Enter", tr("Only copy")), ("Ctrl + P", tr("Keep")), ("Del", tr("Delete")), ("Esc", tr("Close"))] {
-        let k = foot.cut_left(ui.p.measure(key, 11.0, 600) + 12.0);
-        ui.p.fill(k, 6.0, c.track);
-        ui.center(key, k, 11.0, 600, c.dim);
-        foot.cut_left(7.0);
-        let w = ui.p.measure(what, 11.5, 400) + 18.0;
-        ui.text(what, foot.cut_left(w), 11.5, 400, c.faint);
+    if st.sure.and_then(|s| st.stash.get(s.id)).is_some_and(|i| i.pinned) {
+        ui.p.icon(g::PIN, foot.cut_left(16.0), 12.0, c.accent);
+        foot.cut_left(8.0);
+        ui.text(tr("Unpin it to delete it"), foot, 12.5, 600, c.text);
+    } else if let Some(left) = st.stash.regret(Instant::now()) {
+        // Higher than the line it stands on, so that it is easy to hit.
+        let w = undo_width(ui);
+        undo(ui, foot.cut_left(w).center(w, 30.0), Kind::Normal);
+        foot.cut_left(10.0);
+        hint(ui, &mut foot, "Ctrl + Z", &format!("{} s", left.as_secs_f32().ceil()));
+    } else {
+        for (key, what) in [("Enter", tr("Paste")), ("Ctrl + Enter", tr("Only copy")), ("Ctrl + P", tr("Keep")), ("Del", tr("Delete")), ("Esc", tr("Close"))] {
+            hint(ui, &mut foot, key, what);
+        }
     }
 
     if st.clips.is_empty() {
@@ -88,6 +92,50 @@ pub fn draw(ui: &mut Ui) {
     }
 }
 
+/// A key, and what it does.
+fn hint(ui: &Ui, foot: &mut Rect, key: &str, what: &str) {
+    let k = foot.cut_left(ui.p.measure(key, 11.0, 600) + 12.0);
+    ui.p.fill(k, 6.0, ui.c.track);
+    ui.center(key, k, 11.0, 600, ui.c.dim);
+    foot.cut_left(7.0);
+    let w = ui.p.measure(what, 11.5, 400) + 18.0;
+    ui.text(what, foot.cut_left(w), 11.5, 400, ui.c.faint);
+}
+/// The way back for what was just deleted.
+pub fn undo(ui: &mut Ui, r: Rect, kind: Kind) {
+    ui.button(r, Some(g::UNDO), tr("Undo the deletion"), kind, Act::StashUndo);
+}
+pub fn undo_width(ui: &Ui) -> f32 {
+    ui.p.measure(tr("Undo the deletion"), 13.0, 600).ceil() + 22.0 + 28.0
+}
+
+/// Whether this one is to be deleted, and waits for a second click. `beside`: the question is beside the list.
+fn asks(st: &State, i: &StashItem, beside: bool) -> bool {
+    !i.pinned && st.sure.is_some_and(|s| s.id == i.id && s.beside == beside)
+}
+/// The same, where there is only one place for the question.
+pub fn asks_here(st: &State, i: &StashItem) -> bool {
+    asks(st, i, false) || asks(st, i, true)
+}
+/// The question: the word itself, over the sign that was clicked and those next to it.
+pub fn sure(ui: &mut Ui, i: &StashItem, r: Rect) {
+    let (c, q) = (ui.c, (r.h / 2.0).min(14.0));
+    ui.p.fill(r, q, c.bad);
+    let ink = if c.dark { Color::BLACK } else { Color::WHITE };
+    ui.center(tr("Delete"), r.inset(6.0, 0.0), 13.0, 600, ink);
+    ui.spot(r, tr("Delete"), q, Act::StashDelete(i.id));
+}
+/// The sign that deletes it. On something pinned it is faint, and only says why.
+pub fn delete(ui: &mut Ui, i: &StashItem, r: Rect, glyph: char) {
+    let col = if i.pinned { ui.c.track } else { ui.c.dim };
+    ui.sign(glyph, r, 15.0, col);
+    let s = ui.spot(r, tr("Delete"), r.h / 2.0, Act::StashDelete(i.id));
+    s.tip = Some(if i.pinned { tr("Unpin it to delete it") } else { tr("Delete") }.into());
+    if i.pinned {
+        s.glow = None;
+    }
+}
+
 fn sort_name(s: Sort) -> &'static str {
     match s {
         Sort::All => tr("All"),
@@ -105,12 +153,19 @@ pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area();
     if grid(st) {
+        let mut asked = None;
         for (n, row) in st.clips.chunks(COLS).enumerate() {
             for (k, (id, r)) in row.iter().zip(a.cut_top(CELL).columns(COLS, 10.0)).enumerate() {
                 if let Some(i) = st.stash.get(*id) {
                     cell(ui, i, r, n * COLS + k);
+                    if asks_here(st, i) {
+                        asked = Some((i, r));
+                    }
                 }
             }
+        }
+        if let Some((i, r)) = asked {
+            sure(ui, i, rect(r.x + 8.0, r.bottom() - 42.0, r.w - 16.0, 32.0));
         }
         return;
     }
@@ -139,9 +194,14 @@ const ACTIONS: f32 = 3.0 * 32.0 + 6.0;
 /// What can be done with the chosen row without going to the other side for it.
 fn actions(ui: &mut Ui, i: &StashItem, q: Rect) {
     let mut r = q.inset(10.0, 0.0);
+    if asks(ui.st, i, false) {
+        let w = ACTIONS - 6.0;
+        return sure(ui, i, r.cut_right(w).center(w, 30.0));
+    }
+    delete(ui, i, r.cut_right(32.0).center(28.0, 28.0), g::DELETE);
     let pin = if i.pinned { (g::UNPIN, tr("Unpin")) } else { (g::PIN, tr("Keep")) };
     // From the right, in the order they have next to the big button.
-    for (glyph, label, act) in [(g::DELETE, tr("Delete"), Act::StashDelete(i.id)), (pin.0, pin.1, Act::StashPin(i.id)), (g::COPY, tr("Only copy"), Act::StashCopy(i.id))] {
+    for (glyph, label, act) in [(pin.0, pin.1, Act::StashPin(i.id)), (g::COPY, tr("Only copy"), Act::StashCopy(i.id))] {
         ui.icon_button(r.cut_right(32.0).center(28.0, 28.0), glyph, label, act).tip = Some(label.into());
     }
 }
@@ -297,9 +357,15 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
         StashKind::Code { .. } => {}
     }
     more.push(if i.pinned { (g::UNPIN, tr("Unpin"), Act::StashPin(i.id)) } else { (g::PIN, tr("Keep"), Act::StashPin(i.id)) });
-    more.push((g::DELETE, tr("Delete"), Act::StashDelete(i.id)));
-    for (glyph, label, act) in more.into_iter().rev() {
-        ui.icon_button(row.cut_right(36.0).center(32.0, 32.0), glyph, label, act).tip = Some(label.into());
+    if asks(st, i, true) {
+        // As wide as all the signs, so that the button beside them stays as it is.
+        let w = 36.0 * (more.len() + 1) as f32;
+        sure(ui, i, row.cut_right(w).center(w - 4.0, 32.0));
+    } else {
+        delete(ui, i, row.cut_right(36.0).center(32.0, 32.0), g::DELETE);
+        for (glyph, label, act) in more.into_iter().rev() {
+            ui.icon_button(row.cut_right(36.0).center(32.0, 32.0), glyph, label, act).tip = Some(label.into());
+        }
     }
     row.cut_right(6.0);
     ui.button(row, None, tr("Paste"), Kind::Primary, Act::Paste(i.id));
@@ -432,13 +498,14 @@ pub fn shot(ui: &mut Ui) {
     // Light over it would only dull the picture.
     s.glow = None;
     let keep = if i.pinned { (g::UNPIN, tr("Unpin")) } else { (g::PIN, tr("Keep")) };
-    for (glyph, label, act) in [
-        (g::DELETE, tr("Delete"), Act::StashDelete(i.id)),
-        (keep.0, keep.1, Act::StashPin(i.id)),
-        (g::SAVE, tr("Save in Pictures"), Act::StashSave(i.id)),
-        (g::EDIT, tr("Draw on it"), Act::Touch(i.id)),
-    ] {
-        ui.icon_button(foot.cut_right(36.0).center(32.0, 32.0), glyph, label, act);
+    if asks_here(st, i) {
+        let w = 36.0 * 4.0;
+        sure(ui, i, foot.cut_right(w).center(w - 4.0, 32.0));
+    } else {
+        delete(ui, i, foot.cut_right(36.0).center(32.0, 32.0), g::DELETE);
+        for (glyph, label, act) in [(keep.0, keep.1, Act::StashPin(i.id)), (g::SAVE, tr("Save in Pictures"), Act::StashSave(i.id)), (g::EDIT, tr("Draw on it"), Act::Touch(i.id))] {
+            ui.icon_button(foot.cut_right(36.0).center(32.0, 32.0), glyph, label, act);
+        }
     }
     foot.cut_left(8.0);
     foot.cut_right(4.0);

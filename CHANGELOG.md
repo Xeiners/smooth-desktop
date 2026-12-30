@@ -4,7 +4,7 @@
 
 ### New
 
-- The Drop Zone. Drag files onto the pill, and it opens three places to let go of them: into a link, to your phone, or into the stash as before. Its button in the
+- The Drop Zone. Drag files onto the pill, and it opens three places to let go of them: into a link, to your phone, or into the stash as before. Its button on the
   home panel is next to the to-dos and the notifications, and it is in the search and in the menus of files. The switch is "Drop Zone" under Settings → Files.
 - What you drag onto the bar stays in sight on the pointer, as a small card with its picture, its name and its size; several files are a small stack. Soft light in the
   colour of your theme follows the pointer over the places, and the one that will take it lights up. An open page of the Drop Zone does the same.
@@ -28,6 +28,8 @@
   for it. A click on it opens the list. The switch is "Confirm every copy" under Settings → Clipboard.
 - A picture from the list can be saved in your pictures with one click, or Ctrl+S while you draw on it. They are in a folder "Smooth Desktop" there.
 - Colours are recognised as `rgb(47, 124, 246)` too, and copied as that or as `#2f7cf6`, whichever you need.
+- The list also opens without the keyboard: its button is on the home panel, beside the one of the Drop Zone, and an arrow in the list leads back there.
+- What you delete from the list can come back: for ten seconds there is a button for it below the list, and Ctrl+Z does the same.
 - The keys that open the list are yours to choose under Settings → Clipboard, and how much it remembers: 25, 50, 150 or 500 things.
 - The quick search keeps its height while you type, and a list you have scrolled stays where it is.
 - Pull the edges or corners of the quick search to make it larger or smaller, or choose the width and the number of results under Settings → Start and search.
@@ -71,6 +73,8 @@
   click on the button closes it. The pinned apps lie next to the bar, right above the pointer.
 - There is one search. Its line floats over Start, the same as the one of the quick search, and what is found takes the place of the apps below it.
 - The pill stays where it is, with the song or whatever goes on, when you open the home panel, the clipboard or the Drop Zone. They come out of it, and another click on it closes them.
+- Deleting something you copied takes a second click: the first one turns the sign into the word. What you pinned cannot be deleted before you unpin it. The button
+  that cleared the whole list is gone.
 - "Floating panels" is now "Floating quick settings": these are the only ones that still take the place of their island.
 - Switches slide from one side to the other instead of jumping, and follow the pointer when it presses them.
 - Restart, shut down, sign out and emptying the Recycle Bin wait for a second Enter in the search.

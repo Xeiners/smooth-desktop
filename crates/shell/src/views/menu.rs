@@ -264,7 +264,11 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             if v.last().is_some_and(|l| l.is_some()) {
                 v.push(None);
             }
-            v.push(bad(g::DELETE, tr("Delete"), Act::StashDelete(*id)));
+            if x.pinned {
+                v.pop();
+            } else {
+                v.push(bad(g::DELETE, tr("Delete"), Act::StashDelete(*id)));
+            }
             v
         }
     }

@@ -16,7 +16,7 @@ use smooth_core::config::Island;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::rect;
-use smooth_core::stash::{is_shot, Picture, Sort, StashItem, StashKind};
+use smooth_core::stash::{is_shot, Picture, Sort, Stash, StashItem, StashKind};
 use smooth_platform::image::Pixels;
 use smooth_platform::{apps, clipboard, keys, util, wins};
 use std::rc::Rc;
@@ -90,6 +90,11 @@ const SNIPPING: &str = "Microsoft.ScreenSketch_";
 const LARGE: usize = 12;
 /// How long the bar tells that something was copied.
 const TOLD: u64 = 1800;
+
+/// Two clicks that follow each other faster than this are one double click, and that was hardly meant.
+const HASTE: Duration = Duration::from_millis(300);
+/// How long the first click waits for the second one.
+const SURE: u64 = 5000;
 
 /// What to say when this was copied: its sign or its colour, and the words.
 fn told(i: &StashItem) -> (char, Option<Color>, &'static str) {
@@ -204,6 +209,68 @@ impl App {
         self.after(Tick::Save, 500);
         self.dirty |= topic::LISTS;
     }
+    /// Somebody wants to delete something. The first time this only asks. What is pinned stays, and says why.
+    /// `beside`: it was clicked in the closer look and not in the list.
+    pub fn delete_item(&mut self, id: u64, beside: bool) {
+        let Some(pinned) = self.st.stash.get(id).map(|i| i.pinned) else { return };
+        let now = Instant::now();
+        let asked = self.st.sure.filter(|s| s.id == id);
+        if asked.is_some_and(|s| now - s.since < HASTE) {
+            return;
+        }
+        if pinned || asked.is_none() {
+            self.st.sure = Some(Sure { id, since: now, beside });
+            self.later(Tick::Sure, SURE);
+            self.dirty |= topic::LISTS;
+            return crate::uia::announce(self, if pinned { tr("Unpin it to delete it") } else { tr("Press Enter again to confirm") });
+        }
+        self.throw_item(id);
+    }
+    /// Delete it, for good in ten seconds.
+    pub fn throw_item(&mut self, id: u64) {
+        self.not_sure();
+        if !self.st.stash.throw(id, Instant::now()) {
+            return;
+        }
+        let shot = self.panel() == Some(&What::Shot);
+        self.forget_pictures(vec![]);
+        self.later(Tick::Regret, 1000);
+        // Its card is gone, so the way back is beside the pill.
+        if shot {
+            self.tell_beside(g::UNDO, None, tr("Undo the deletion"), Act::StashUndo, Stash::REGRET.as_millis() as u64);
+        }
+    }
+    /// Nothing is to be deleted after all.
+    pub fn not_sure(&mut self) {
+        if self.st.sure.take().is_some() {
+            self.cancel(Tick::Sure);
+            self.dirty |= topic::LISTS;
+        }
+    }
+    pub fn undelete(&mut self) {
+        let Some(id) = self.st.stash.undo(Instant::now()) else { return };
+        self.st.told.take_if(|t| matches!(t.act, Act::StashUndo));
+        self.dirty |= topic::PILL;
+        self.forget_pictures(vec![]);
+        if let Some(i) = self.st.clips.iter().position(|c| *c == id).filter(|_| self.panel() == Some(&What::Clips)) {
+            self.st.selected = i;
+            self.reveal = true;
+        }
+    }
+    /// Another second has gone by.
+    pub fn regret(&mut self) {
+        let now = Instant::now();
+        let gone = self.st.stash.forget(Some(now));
+        if !gone.is_empty() {
+            self.forget_pictures(gone);
+        }
+        if let Some(left) = self.st.stash.regret(now) {
+            self.later(Tick::Regret, left.subsec_millis() as u64 + 2);
+        }
+        if matches!(self.panel(), Some(What::Clips | What::Home)) {
+            self.dirty |= topic::VIEW;
+        }
+    }
     /// Large pictures come in one by one while somebody goes through the list.
     pub fn thin_out(&mut self) {
         let shot = self.st.shot.and_then(|s| Some(format!("{BIG}{}", self.st.stash.get(s.id)?.face()?)));
@@ -262,6 +329,7 @@ impl App {
         let Some((h, slot, Some(place @ Place::Body(_)))) = self.hover else { return };
         let Some(Act::Paste(id)) = self.screens.iter().find(|s| s.input == h).and_then(|s| s.spot(slot, place)).map(|(s, _)| s.act.clone()) else { return };
         if let Some(i) = self.st.clips.iter().position(|c| *c == id).filter(|i| *i != self.st.selected) {
+            self.not_sure();
             self.st.selected = i;
             self.dirty |= topic::VIEW;
         }
@@ -292,9 +360,22 @@ impl App {
                 self.sort_clips(Sort::ALL[(i + 1) % Sort::ALL.len()]);
                 return true;
             }
+            VK_Z if ctrl && self.st.stash.regret(Instant::now()).is_some() => {
+                self.undelete();
+                return true;
+            }
             _ => {
                 let Some(id) = on else { return false };
                 let text = self.st.drafts.get(&Field::Clips);
+                // The answer to a question comes before anything else Enter can do.
+                let answer = k == VK_RETURN && self.st.sure.is_some_and(|s| s.id == id) && self.st.stash.get(id).is_some_and(|i| !i.pinned);
+                if answer || k == VK_DELETE && text.is_none_or(|t| t.selected().is_empty() && t.caret == t.len()) {
+                    // Held down, it would go through the whole list.
+                    if !self.key_held {
+                        self.delete_item(id, self.st.sure.is_some_and(|s| s.beside));
+                    }
+                    return true;
+                }
                 let act = match k {
                     VK_RETURN if ctrl => Act::StashCopy(id),
                     VK_RETURN if shift => Act::PastePlain(id),
@@ -303,13 +384,13 @@ impl App {
                     VK_P if ctrl => Act::StashPin(id),
                     // These belong to the text of the search as long as they can do something there.
                     VK_C if ctrl && text.is_none_or(|t| t.selected().is_empty()) => Act::StashCopy(id),
-                    VK_DELETE if text.is_none_or(|t| t.selected().is_empty() && t.caret == t.len()) => Act::StashDelete(id),
                     _ => return false,
                 };
                 self.act(act, self.keyboard());
                 return true;
             }
         };
+        self.not_sure();
         self.st.selected = to;
         self.reveal = true;
         self.dirty |= topic::VIEW;

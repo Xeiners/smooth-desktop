@@ -12,6 +12,7 @@ use smooth_core::i18n::{capital, long_date, tr, weekday_short};
 use smooth_core::stash::StashKind;
 use smooth_core::{rect, Rect};
 use smooth_platform::media::{Cmd, Track};
+use std::time::Instant;
 
 pub const W: f32 = 456.0;
 const PAD: f32 = 18.0;
@@ -21,6 +22,8 @@ const LEAST: f32 = 120.0;
 const WEEK: f32 = 40.0;
 const EVENTS: usize = 4;
 const TABS: f32 = 36.0;
+/// How wide the sign of another panel is, beside them.
+const WAY: f32 = 42.0;
 const PLAYER: f32 = 132.0;
 /// How much of the players behind it can be seen.
 fn below(st: &State) -> f32 {
@@ -86,7 +89,7 @@ pub fn tall(st: &State) -> f32 {
     }
     if tab(st).is_some() {
         y += TABS + 10.0 + LIST + 10.0;
-    } else if st.cfg.drop.on {
+    } else if ways(st).next().is_some() {
         y += TABS + 10.0;
     }
     if h.calendar {
@@ -135,8 +138,11 @@ pub fn draw(ui: &mut Ui) {
             })
             .collect();
         let mut row = a.cut_top(TABS);
-        if st.cfg.drop.on {
-            zone(ui, &mut row, &items);
+        // Only their signs: with names there would be no room left for the tabs. The last one stands at the edge.
+        for (glyph, name, what) in ways(st).collect::<Vec<_>>().into_iter().rev() {
+            let b = ui.button(row.cut_right(WAY), Some(glyph), "", Kind::Normal, Act::Open(what));
+            (b.label, b.tip) = (name.into(), Some(name.into()));
+            row.cut_right(6.0);
         }
         ui.segments(row, &items);
         a.cut_top(10.0);
@@ -146,20 +152,24 @@ pub fn draw(ui: &mut Ui) {
             ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
             list.cut_bottom(6.0);
         }
-        let rows = rows(st, on);
+        let (rows, first) = (rows(st, on), list.y);
         // Stays above the list, however far that is scrolled.
         if on != Tab::Todo && rows > 0 {
             let mut top = list.cut_top(28.0);
             list.cut_top(4.0);
-            let clear = if on == Tab::Notes { Act::NotesClear } else { Act::StashClear };
             // As wide as their words, so that they stand at the edges of the list.
             let wide = |ui: &Ui, s: &str| ui.p.measure(s, 13.0, 600) + 28.0;
-            let w = wide(ui, tr("Clear everything"));
-            ui.button(top.cut_right(w), None, tr("Clear everything"), Kind::Quiet, clear);
             if on == Tab::Stash {
                 let w = wide(ui, tr("Show everything"));
                 ui.button(top.cut_left(w), None, tr("Show everything"), Kind::Quiet, Act::Open(What::Clips));
+            } else {
+                let w = wide(ui, tr("Clear everything"));
+                ui.button(top.cut_right(w), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
             }
+        }
+        if on == Tab::Stash && st.stash.regret(Instant::now()).is_some() {
+            let w = super::clips::undo_width(ui);
+            super::clips::undo(ui, rect(list.right() - w, first, w, 28.0), Kind::Quiet);
         }
         if rows == 0 {
             match on {
@@ -175,27 +185,27 @@ pub fn draw(ui: &mut Ui) {
         } else {
             ui.out.body = Some((list, rows as f32 * row_height(on)));
         }
-    } else if st.cfg.drop.on {
-        ui.button(a.cut_top(TABS), Some(g::SHARE), tr("Drop Zone"), Kind::Normal, Act::Open(What::Zone));
-        a.cut_top(10.0);
+    } else {
+        let ways: Vec<_> = ways(st).collect();
+        if !ways.is_empty() {
+            let cells = a.cut_top(TABS).columns(ways.len(), 6.0);
+            a.cut_top(10.0);
+            for ((glyph, name, what), r) in ways.into_iter().zip(cells) {
+                ui.button(r, Some(glyph), name, Kind::Normal, Act::Open(what));
+            }
+        }
     }
     if h.calendar {
         calendar(ui, a, &room);
     }
 }
 
-/// The way to the drop zone, at the end of the row with the tabs. Where these need all of the room, it is only its sign.
-fn zone(ui: &mut Ui, row: &mut Rect, tabs: &[(String, bool, Act)]) {
-    let name = tr("Drop Zone");
-    let full = (ui.p.measure(name, 13.0, 600) + 22.0 + 28.0).ceil();
-    let words: f32 = tabs.iter().map(|t| ui.p.measure(&t.0, 12.5, 600) + 18.0).sum();
-    let short = row.w - full - 8.0 < words + 6.0;
-    let r = row.cut_right(if short { 44.0 } else { full });
-    row.cut_right(8.0);
-    let b = ui.button(r, Some(g::SHARE), if short { "" } else { name }, Kind::Normal, Act::Open(What::Zone));
-    if short {
-        (b.label, b.tip) = (name.into(), Some(name.into()));
-    }
+/// The panels that open from here, at the end of the row with the tabs: those that are in use.
+fn ways(st: &State) -> impl Iterator<Item = (char, &'static str, What)> {
+    [(st.cfg.feeds.clipboard, g::STASH, tr("Clipboard"), What::Clips), (st.cfg.drop.on, g::SHARE, tr("Drop Zone"), What::Zone)]
+        .into_iter()
+        .filter(|w| w.0)
+        .map(|(_, glyph, name, what)| (glyph, name, what))
 }
 
 /// What plays, on a ground made of its own cover: the same picture out of focus. Without a cover, or if its colours are not
@@ -487,12 +497,16 @@ pub fn body(ui: &mut Ui) {
                 r.cut_left(6.0);
                 super::clips::tile(ui, i, r.cut_left(34.0).center(34.0, 34.0), 9.0);
                 r.cut_left(10.0);
-                ui.icon_button(r.cut_right(30.0).center(28.0, 28.0), g::CLOSE, tr("Delete"), Act::StashDelete(i.id));
-                if i.pinned {
-                    ui.p.icon(g::PIN, r.cut_right(20.0), 12.0, c.accent);
+                if super::clips::asks_here(st, i) {
+                    super::clips::sure(ui, i, r.cut_right(94.0).center(90.0, 30.0));
+                } else {
+                    super::clips::delete(ui, i, r.cut_right(30.0).center(28.0, 28.0), g::CLOSE);
+                    if i.pinned {
+                        ui.p.icon(g::PIN, r.cut_right(20.0), 12.0, c.accent);
+                    }
+                    r.cut_right(6.0);
+                    ui.right(&ago(st, i.at), r.cut_right(58.0), 11.5, 400, c.faint);
                 }
-                r.cut_right(6.0);
-                ui.right(&ago(st, i.at), r.cut_right(58.0), 11.5, 400, c.faint);
                 r.cut_right(8.0);
                 if sub.is_empty() {
                     ui.text(&title, r, 13.0, 400, c.text);

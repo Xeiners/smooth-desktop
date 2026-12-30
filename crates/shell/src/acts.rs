@@ -3,7 +3,7 @@ use crate::app::{App, Tick};
 use crate::jobs;
 use crate::overlay::{grows_from, panel_owner, Slot};
 use crate::state::*;
-use crate::surface::{Poke, STEP};
+use crate::surface::{Place, Poke, STEP};
 use crate::views::topic;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
@@ -49,6 +49,9 @@ impl App {
         // A menu is gone once something was chosen from it.
         if at.slot == Slot::Menu {
             self.close_menu();
+        }
+        if !matches!(a, Act::StashDelete(_)) {
+            self.not_sure();
         }
         match a {
             Act::None | Act::Slide(_) => {}
@@ -221,14 +224,13 @@ impl App {
                 }
                 self.forget_pictures(vec![]);
             }
+            // Chosen from a menu, it has already taken two clicks.
+            Act::StashDelete(id) if at.slot == Slot::Menu => self.throw_item(id),
             Act::StashDelete(id) => {
-                let gone = self.st.stash.remove(id);
-                self.forget_pictures(gone);
+                let place = self.focus.map(|f| f.2).or(self.hover.and_then(|h| h.2));
+                self.delete_item(id, matches!(place, Some(Place::Chrome(_))))
             }
-            Act::StashClear => {
-                let gone = self.st.stash.clear();
-                self.forget_pictures(gone);
-            }
+            Act::StashUndo => self.undelete(),
             Act::TodoDone(i) => {
                 if let Some(t) = self.st.todos.get_mut(i) {
                     t.done ^= true;

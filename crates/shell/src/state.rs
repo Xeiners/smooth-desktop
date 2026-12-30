@@ -250,7 +250,8 @@ pub enum Act {
     StashCopy(u64),
     StashPin(u64),
     StashDelete(u64),
-    StashClear,
+    /// Bring back what was deleted last.
+    StashUndo,
     Sort(Sort),
     /// Keep a picture among those of the user.
     StashSave(u64),
@@ -504,6 +505,15 @@ pub enum Then {
     Save,
 }
 
+/// A first click on delete, which only asks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sure {
+    pub id: u64,
+    pub since: Instant,
+    /// It was clicked beside the list, so the question is there and not in the row.
+    pub beside: bool,
+}
+
 /// Tells that something was copied, in an island that comes and goes at the end of the bar.
 #[derive(Clone)]
 pub struct Told {
@@ -654,6 +664,8 @@ pub struct State {
     pub habits: Habits,
     /// The one that asked first, and is waiting for a second Enter.
     pub armed: Option<String>,
+    /// Something of the stash that is to be deleted, once that was said twice.
+    pub sure: Option<Sure>,
     /// The settings wait for the new keys of a shortcut.
     pub recording: Option<Recording>,
     /// Can we go to another desktop ourselves?
@@ -767,6 +779,7 @@ impl State {
             projects: None,
             habits: Habits::default(),
             armed: None,
+            sure: None,
             recording: None,
             desks: false,
             pad: false,

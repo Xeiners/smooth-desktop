@@ -88,7 +88,10 @@ impl App {
             // Letting go ourselves also reports this, perhaps after the next press.
             Ev::Lost if !win::captured() => self.let_go(),
             Ev::Wheel(h, d, x, y) => self.wheel(h, d, x, y),
-            Ev::Key(k) => self.key_down(k),
+            Ev::Key(k, held) => {
+                self.key_held = held;
+                self.key_down(k)
+            }
             Ev::Char(c) => self.typed(c),
             Ev::Ime(ime) => self.ime(ime),
             _ => {}
@@ -1050,6 +1053,7 @@ impl App {
         match k {
             VK_ESCAPE if menu => return self.close_menu(),
             _ if self.touch_key(k, ctrl, shift) => return,
+            VK_ESCAPE if self.st.sure.is_some() => return self.not_sure(),
             VK_ESCAPE => {
                 match self.st.field {
                     Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips) => {

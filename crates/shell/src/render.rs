@@ -97,6 +97,15 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     Some(vec![match name {
         "bar" => return Some(vec![]),
         "home" => What::Home,
+        // The stash among the tabs: something was just deleted, and the next one is about to be.
+        "home-undo" => {
+            (st.cfg.home.stash, st.tab) = (true, Tab::Stash);
+            let id = |st: &State| st.stash.items.iter().find(|i| !i.pinned).map(|i| i.id);
+            let first = id(st)?;
+            st.stash.throw(first, Instant::now());
+            st.sure = id(st).map(|id| Sure { id, since: Instant::now(), beside: false });
+            What::Home
+        }
         "home-exact" => {
             (st.timer, st.timer_exact) = (None, true);
             What::Home
@@ -214,9 +223,22 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.told = Some(Told { glyph, color, says, act: Act::Toggle(What::Clips), until: Instant::now() + Duration::from_secs(60), turn: 0 });
             return Some(vec![]);
         }
-        "clips" | "clips-pictures" | "clips-search" | "clips-empty" | "clips-rich" | "clips-colour" | "shot" | "bar-shot" => {
+        "clips"
+        | "clips-pictures"
+        | "clips-search"
+        | "clips-empty"
+        | "clips-rich"
+        | "clips-colour"
+        | "clips-sure"
+        | "clips-sure-beside"
+        | "clips-pictures-sure"
+        | "clips-undo"
+        | "clips-pinned"
+        | "shot"
+        | "shot-sure"
+        | "bar-shot" => {
             copy(st);
-            if name.ends_with("pictures") {
+            if name.contains("pictures") {
                 st.sort = Sort::Pictures;
             }
             if name.ends_with("search") {
@@ -232,8 +254,24 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             if let Some(says) = ["The harbour", "rgb"].iter().zip(["rich", "colour"]).find_map(|(t, n)| name.ends_with(n).then_some(*t)) {
                 st.selected = st.clips.iter().position(|id| st.stash.get(*id).is_some_and(|i| text(i, says)))?;
             }
+            let asked = match name {
+                "shot-sure" => st.shot.map(|s| s.id),
+                "clips-pinned" => {
+                    st.selected = 0;
+                    st.clips.first().copied()
+                }
+                _ => st.clips.get(st.selected).copied(),
+            };
+            let beside = name.ends_with("beside");
+            if beside || name.ends_with("sure") || name.ends_with("pinned") {
+                st.sure = asked.map(|id| Sure { id, since: Instant::now(), beside });
+            }
+            if name.ends_with("undo") {
+                st.stash.throw(asked?, Instant::now());
+                st.clips = st.stash.find("", st.sort);
+            }
             match name {
-                "shot" => What::Shot,
+                "shot" | "shot-sure" => What::Shot,
                 "bar-shot" => {
                     st.code = None;
                     return Some(vec![]);
@@ -1013,7 +1051,6 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// Light under the pointer that all but touches what is beside it looks like a mistake.
     #[test]
     fn the_drop_zone_is_as_large_as_the_home_panel() {
         let sh = Gfx::fonts().unwrap();
@@ -1061,6 +1098,82 @@ mod tests {
             gfx.offscreen(r.w as u32, r.h as u32, 1.0, |p| out = page(p, &st, ctx, &What::Home)).unwrap();
             let last = out.spots.iter().filter(|s| matches!(s.act, Act::Field(Field::Agenda))).map(|s| s.r.bottom()).fold(0.0, f32::max);
             assert!(last > 0.0 && last <= r.h - 10.0, "{h}: {last} in {}", r.h);
+        }
+    }
+    #[test]
+    fn what_deletes_asks_where_it_was_clicked() {
+        let _queue = unsafe {
+            let _ = RoInitialize(RO_INIT_SINGLETHREADED);
+            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
+        };
+        let gfx = Gfx::new().unwrap();
+        let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+        // Where something can be deleted: around the list, or in it.
+        let all = |st: &State, what: &What, list: bool| {
+            let (w, h) = views::size(st, &gfx.shared, ctx, what);
+            let mut spots = vec![];
+            gfx.offscreen(w as u32, h as u32, 1.0, |p| {
+                let mut ui = Ui::new(p, st, ctx);
+                views::draw(&mut ui, what);
+                let out = ui.out;
+                match out.body.filter(|_| list) {
+                    Some((a, h)) => p.inner(rect(0.0, 0.0, a.w, h), |p| {
+                        let mut ui = Ui::new(p, st, ctx);
+                        views::body(&mut ui, what);
+                        spots = ui.out.spots;
+                    }),
+                    None => spots = out.spots,
+                }
+            })
+            .unwrap();
+            spots
+        };
+        for (name, list) in [("clips", true), ("clips", false), ("shot", false), ("home", true)] {
+            let mut st = demo(true, None, None);
+            let what = pick(&mut st, name).unwrap().remove(0);
+            if name == "home" {
+                (st.cfg.home.stash, st.tab) = (true, Tab::Stash);
+            }
+            let here = |spots: &[Spot]| spots.iter().filter_map(|s| if let Act::StashDelete(id) = s.act { Some((id, s.r)) } else { None }).collect::<Vec<_>>();
+            let of = |st: &State, id| here(&all(st, &what, list)).into_iter().find(|s| s.0 == id).unwrap().1;
+            let id = here(&all(&st, &what, list)).into_iter().find(|s| !st.stash.get(s.0).unwrap().pinned).unwrap().0;
+            let sign = of(&st, id);
+            st.sure = Some(Sure { id, since: Instant::now(), beside: !list });
+            let word = of(&st, id);
+            assert!(word.w > sign.w * 2.0 && word.contains(sign.cx(), sign.cy()), "{name} {list}: {sign:?} {word:?}");
+            // Nothing that was next to the sign can be hit by mistake now.
+            let spots = all(&st, &what, list);
+            let under = spots.iter().filter(|s| s.r.w < 60.0 && word.contains(s.r.cx(), s.r.cy())).count();
+            assert_eq!(under, 0, "{name} {list}");
+        }
+    }
+    #[test]
+    fn the_clipboard_and_the_drop_zone_open_from_the_home_panel() {
+        let _queue = unsafe {
+            let _ = RoInitialize(RO_INIT_SINGLETHREADED);
+            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
+        };
+        let sh = Gfx::fonts().unwrap();
+        let gfx = Gfx::new().unwrap();
+        let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+        for (clips, zone) in [(true, true), (true, false), (false, true), (false, false)] {
+            for tabs in [true, false] {
+                let mut st = demo(true, None, None);
+                st.cfg.home = config::Home { stash: tabs, todo: tabs, notifications: tabs, ..st.cfg.home };
+                (st.cfg.feeds.clipboard, st.cfg.drop.on, st.tab) = (clips, zone, Tab::Todo);
+                let (w, h) = views::size(&st, &sh, ctx, &What::Home);
+                let mut out = Out::default();
+                gfx.offscreen(w as u32, h as u32, 1.0, |p| out = page(p, &st, ctx, &What::Home)).unwrap();
+                let ways: Vec<_> = out.spots.iter().filter(|s| matches!(s.act, Act::Open(What::Clips | What::Zone))).collect();
+                assert_eq!(ways.iter().any(|s| matches!(s.act, Act::Open(What::Clips))), clips, "{tabs}");
+                assert_eq!(ways.iter().any(|s| matches!(s.act, Act::Open(What::Zone))), zone, "{tabs}");
+                // A sign alone says its name to those who point at it, and to a screen reader.
+                assert!(ways.iter().all(|s| !s.label.is_empty() && s.tip.is_some() == tabs));
+                let apart = |a: &Rect, b: &Rect| a.right() <= b.x || b.right() <= a.x || a.bottom() <= b.y || b.bottom() <= a.y;
+                for (i, s) in ways.iter().enumerate() {
+                    assert!(out.spots.iter().filter(|o| matches!(o.act, Act::Tab(_))).chain(ways[..i].iter().copied()).all(|o| apart(&s.r, &o.r)));
+                }
+            }
         }
     }
     /// Another player with a cover of one colour, or without any.
@@ -1277,6 +1390,7 @@ mod tests {
         st.zone.drag = Some(Drag { files: true, over: Some(Way::Link), since: Instant::now() });
         assert!(page(&st).is_some_and(|l| l.places.len() == 1 && l.on == Some(0)));
     }
+    /// Light under the pointer that all but touches what is beside it looks like a mistake.
     #[test]
     fn highlights_keep_apart() {
         let _queue = unsafe {
@@ -1285,7 +1399,7 @@ mod tests {
         };
         let gfx = Gfx::new().unwrap();
         let sh = &gfx.shared;
-        let mut names: Vec<String> = "home home-exact month notes start search search:file search-code find find-results find-code find-asks menu-project menu-file menu-folder menu-result code clips clips-pictures clips-search clips-rich clips-colour retouch retouch-crop retouch-text retouch-shot shot switcher windows media-preview quick tray-quick tray-pins wifi bluetooth mixer sound power weather menu menu-language menu-start menu-uninstall welcome0 welcome1 welcome2 pill-toast pill-agent pill-code pill-timer pill-music drop zone zone-links zone-phone zone-code zone-again zone-talk zone-over lyrics lyrics-large menu-lyrics words"
+        let mut names: Vec<String> = "home home-exact home-undo month notes start search search:file search-code find find-results find-code find-asks menu-project menu-file menu-folder menu-result code clips clips-pictures clips-search clips-rich clips-colour clips-sure clips-sure-beside clips-pictures-sure clips-undo clips-pinned shot-sure retouch retouch-crop retouch-text retouch-shot shot switcher windows media-preview quick tray-quick tray-pins wifi bluetooth mixer sound power weather menu menu-language menu-start menu-uninstall welcome0 welcome1 welcome2 pill-toast pill-agent pill-code pill-timer pill-music drop zone zone-links zone-phone zone-code zone-again zone-talk zone-over lyrics lyrics-large menu-lyrics words"
             .split(' ')
             .map(String::from)
             .collect();

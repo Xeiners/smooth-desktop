@@ -139,6 +139,9 @@ picture, so the same one is never there twice. There is room for 60 pictures and
 for good does not count. How a text looked (`HTML Format`) lies in a file beside them, as it may be a hundred times longer than its words, and goes when
 the text does. It is read again only to be pasted.
 
+Deleting asks in the place that was clicked (`State::sure`), and only for the item that is selected: pointing at another one is a no. What is deleted leaves the list and the
+file at once, but stays in memory with its files on the disk for ten seconds (`Stash::throw`, `undo`, `forget`). Copied again in that time, it is the same item as before.
+
 What was copied is told in an island at the end of the row (`Told`). It takes the room that is left there and moves nothing; without room it is not shown,
 and the pill does not step in for what was copied in another program.
 

@@ -62,6 +62,10 @@ pub enum Tick {
     Passing,
     /// Put what was chosen where the user was writing.
     Paste,
+    /// Nobody has confirmed that something is to be deleted.
+    Sure,
+    /// What was deleted from the clipboard list can come back for one second less.
+    Regret,
     /// The picture of a screenshot reaches its island.
     Land,
     /// What is being dragged hangs straight again.
@@ -215,6 +219,8 @@ pub struct App {
     pub focus_name: String,
     /// The last key pressed what has the focus, so the letter it makes is not for the field.
     pub key_used: bool,
+    /// The key that is being handled was already down.
+    pub key_held: bool,
     /// The panel was opened by pointing, so it leaves with the pointer and never takes the keyboard.
     pub soft: bool,
     /// When a panel or a menu was opened last, and how often it has taken the keyboard back since.
@@ -350,6 +356,7 @@ impl App {
             last: (0, 0),
             switch_cursor: None,
             key_used: false,
+            key_held: false,
             turned: 0,
             repeat: None,
             grab: crate::input::Grab::None,
@@ -703,6 +710,8 @@ impl App {
                 self.dirty |= topic::MEDIA;
             }
             Tick::Paste => self.go_on_pasting(),
+            Tick::Sure => self.not_sure(),
+            Tick::Regret => self.regret(),
             Tick::Land => self.land(),
             Tick::Level => self.level(),
             Tick::Windows => {
@@ -1989,6 +1998,7 @@ impl App {
             }
         }
         self.level_zone(&what);
+        self.not_sure();
         if !matches!(what, What::Retouch(_)) {
             self.leave_touch();
         }
@@ -2165,6 +2175,7 @@ impl App {
         }
         self.commit_field();
         self.set_field(None);
+        self.not_sure();
         self.forget_password();
         if matches!(p.what, What::Welcome(_)) && !self.st.cfg.general.welcomed {
             self.set(|c| c.general.welcomed = true);
@@ -2643,6 +2654,10 @@ impl App {
     }
     fn leave(&mut self) {
         self.screen_time();
+        let gone = self.st.stash.forget(None);
+        if !gone.is_empty() {
+            self.forget_pictures(gone);
+        }
         self.save();
         self.end_zone();
         audio::stop_listening();

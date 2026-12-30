@@ -184,11 +184,21 @@ pub fn is_shot(program: &str, keys: Option<u64>) -> bool {
     TAKERS.iter().any(|t| p.starts_with(t)) || HELPERS.contains(&p) && keys.is_some_and(|s| s <= 60)
 }
 
+/// Something that was deleted a moment ago, and until when it can come back.
+#[derive(Clone, Debug)]
+struct Thrown {
+    item: StashItem,
+    until: Instant,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Stash {
     #[serde(serialize_with = "lasting")]
     pub items: Vec<StashItem>,
     next: u64,
+    /// The last one is at the end. Never written down: what was deleted does not outlive the program.
+    #[serde(skip)]
+    thrown: Vec<Thrown>,
     /// How many are kept, apart from pictures and pinned ones; 0 for as many as usual.
     #[serde(skip)]
     most: usize,
@@ -207,6 +217,8 @@ impl Stash {
     pub const fn pictures(most: u32) -> u32 {
         most * 2 / 5
     }
+    /// For so long what was deleted can come back.
+    pub const REGRET: Duration = Duration::from_secs(10);
     /// How much all of them may take.
     const PICTURE_BYTES: u64 = 400_000_000;
     const TEXT_BYTES: u64 = 1_500_000;
@@ -215,10 +227,14 @@ impl Stash {
     pub fn push(&mut self, kind: StashKind, at: i64, picture: Option<Picture>) -> Vec<String> {
         let mut new = match self.items.iter().position(|x| x.kind == kind) {
             Some(i) => self.items.remove(i),
-            None => {
-                self.next += 1;
-                StashItem { id: self.next, at, pinned: false, kind, picture: None, rich: None }
-            }
+            None => match self.thrown.iter().position(|t| t.item.kind == kind) {
+                // Its files are still there, and are needed again from now on.
+                Some(i) => self.thrown.remove(i).item,
+                None => {
+                    self.next += 1;
+                    StashItem { id: self.next, at, pinned: false, kind, picture: None, rich: None }
+                }
+            },
         };
         new.at = at;
         if let Some(p) = picture {
@@ -264,17 +280,36 @@ impl Stash {
         self.items = keep;
         files(&gone)
     }
+    /// Delete it, for good in a while. What is pinned stays: `false`.
+    pub fn throw(&mut self, id: u64, now: Instant) -> bool {
+        let Some(i) = self.items.iter().position(|i| i.id == id && !i.pinned) else { return false };
+        self.thrown.push(Thrown { item: self.items.remove(i), until: now + Self::REGRET });
+        true
+    }
+    /// How long the last one that was deleted can still come back.
+    pub fn regret(&self, now: Instant) -> Option<Duration> {
+        self.thrown.last().and_then(|t| t.until.checked_duration_since(now)).filter(|d| !d.is_zero())
+    }
+    /// The last one that was deleted comes back to where it was, and then the one before it.
+    pub fn undo(&mut self, now: Instant) -> Option<u64> {
+        self.regret(now)?;
+        let item = self.thrown.pop()?.item;
+        let id = item.id;
+        let at = self.items.iter().position(|i| (i.at, i.id) < (item.at, id)).unwrap_or(self.items.len());
+        self.items.insert(at, item);
+        Some(id)
+    }
+    /// Nobody wanted these back in time, or `None`: there is no time left for any. Returns their files.
+    pub fn forget(&mut self, now: Option<Instant>) -> Vec<String> {
+        let (gone, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.thrown).into_iter().partition(|t| now.is_none_or(|n| t.until <= n));
+        self.thrown = keep;
+        files(&gone.into_iter().map(|t| t.item).collect::<Vec<_>>())
+    }
     /// Older versions wrote login codes down. True if there were any.
     pub fn forget_codes(&mut self) -> bool {
         let n = self.items.len();
         self.items.retain(|i| !i.passing());
         self.items.len() < n
-    }
-    /// Pinned things survive.
-    pub fn clear(&mut self) -> Vec<String> {
-        let (keep, gone) = std::mem::take(&mut self.items).into_iter().partition(|i| i.pinned);
-        self.items = keep;
-        files(&gone)
     }
     /// What fits a query, pinned ones first, then the newest. Every word has to be in there somewhere.
     pub fn find(&self, query: &str, sort: Sort) -> Vec<u64> {
@@ -341,9 +376,50 @@ mod tests {
         assert_eq!((s.items.len(), s.items[0].id, s.items[0].at), (OTHERS, id, 3), "the same thing, higher up");
         s.push(text("one more"), 4, None);
         assert_eq!((s.items.len(), s.items.iter().any(|i| i.kind == text("0"))), (OTHERS, false));
+    }
+    #[test]
+    fn what_was_deleted_can_come_back_for_a_while() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let ids = |s: &Stash| s.items.iter().map(|i| i.id).collect::<Vec<_>>();
+        let mut s = Stash::default();
+        for i in 1..=4 {
+            s.push(image(i), i, Some(SHOT));
+        }
+        assert!(s.throw(2, at(0)) && s.throw(3, at(4)));
+        assert_eq!((ids(&s), s.regret(at(5))), (vec![4, 1], Some(Duration::from_secs(9))));
+        assert!(!serde_json::to_string(&s).unwrap().contains("2.png"), "it is not written down");
+        assert!(s.forget(Some(at(9))).is_empty(), "both can still come back");
+        // One after the other, each to its place, also when something was copied in the meantime.
+        s.push(image(5), 5, Some(SHOT));
+        assert_eq!((s.undo(at(9)), s.undo(at(9)), s.undo(at(9))), (Some(3), Some(2), None));
+        assert_eq!(ids(&s), [5, 4, 3, 2, 1]);
+        // Too late for the first one, but not for the second.
+        assert!(s.throw(1, at(20)) && s.throw(2, at(25)));
+        assert_eq!(s.forget(Some(at(30))), ["1.png"]);
+        assert_eq!(s.undo(at(31)), Some(2));
+        assert!(s.throw(2, at(40)));
+        assert_eq!((s.regret(at(50)), s.undo(at(50)), s.forget(None)), (None, None, vec!["2.png".to_string()]));
+    }
+    #[test]
+    fn what_is_copied_again_is_not_deleted_any_more() {
+        let now = Instant::now();
+        let mut s = Stash::default();
+        s.push(text("a"), 1, None);
+        s.dress(Some("a.html".into()));
+        s.throw(1, now);
+        s.push(text("a"), 2, None);
+        assert_eq!((s.items.len(), s.items[0].id, s.regret(now)), (1, 1, None));
+        assert!(s.forget(None).is_empty() && s.dress(Some("a.html".into())).is_empty(), "its file is still needed");
+    }
+    #[test]
+    fn what_is_pinned_cannot_be_deleted() {
+        let mut s = Stash::default();
+        s.push(text("a"), 1, None);
         s.items[0].pinned = true;
-        s.clear();
-        assert_eq!(s.items.len(), 1);
+        assert!(!s.throw(1, Instant::now()) && !s.throw(7, Instant::now()) && s.items.len() == 1);
+        s.items[0].pinned = false;
+        assert!(s.throw(1, Instant::now()) && s.items.is_empty());
     }
     #[test]
     fn texts_do_not_push_pictures_out() {
