@@ -123,6 +123,51 @@ pub fn finish(time: Duration) -> bool {
     }
 }
 
+/// Left on a taskbar that is transparent because of us, so that whoever gives it back knows. It goes away with the window.
+const VEILED: PCWSTR = w!("SmoothDesktop.Veiled");
+
+/// Make a window fully transparent. Explorer shows its taskbar for a moment whenever a screenshot begins or ends; it is
+/// hidden again at once, but until then it was seen, and it got into the picture. Waits for the owner of the window.
+fn veil(h: HWND) {
+    unsafe {
+        let style = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        if GetPropW(h, VEILED).is_invalid() {
+            // Another program has made it see-through in its own way. What we change there we could not put back.
+            if style & WS_EX_LAYERED.0 as isize != 0 {
+                return;
+            }
+            // The mark comes first: without it nobody would ever make the taskbar visible again.
+            if SetPropW(h, VEILED, Some(HANDLE(1 as _))).is_err() {
+                return;
+            }
+        }
+        if style & WS_EX_LAYERED.0 as isize == 0 {
+            SetWindowLongPtrW(h, GWL_EXSTYLE, style | WS_EX_LAYERED.0 as isize);
+        }
+        let _ = SetLayeredWindowAttributes(h, COLORREF(0), 0, LWA_ALPHA);
+    }
+}
+/// Visible again. That needs no answer from anybody.
+fn lift(h: HWND) {
+    unsafe {
+        if !GetPropW(h, VEILED).is_invalid() {
+            let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
+        }
+    }
+}
+/// As it was before `veil`. Waits for the owner of the window.
+fn unveil(h: HWND) {
+    lift(h);
+    unsafe {
+        if GetPropW(h, VEILED).is_invalid() {
+            return;
+        }
+        SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) & !(WS_EX_LAYERED.0 as isize));
+        let _ = RedrawWindow(Some(h), None, None, RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+        let _ = RemovePropW(h, VEILED);
+    }
+}
+
 /// It is being given back, so nobody may hide it again.
 static RETURNED: AtomicBool = AtomicBool::new(false);
 
@@ -138,6 +183,7 @@ pub fn hide() {
         RETURNED.store(false, SeqCst);
         // Out of sight first: that needs no answer.
         cover();
+        explorer_bars().into_iter().for_each(veil);
         set_state(ABS_AUTOHIDE);
         cover();
     });
@@ -161,6 +207,7 @@ pub fn cover_again() {
     cover();
     ask(|| {
         if !RETURNED.load(SeqCst) && hidden() {
+            explorer_bars().into_iter().for_each(veil);
             set_state(ABS_AUTOHIDE);
             cover();
         }
@@ -184,6 +231,7 @@ pub fn restore() {
     RETURNED.store(true, SeqCst);
     let show = || {
         for h in &bars {
+            lift(*h);
             unsafe {
                 let _ = ShowWindowAsync(*h, SW_SHOWNA);
             }
@@ -191,10 +239,12 @@ pub fn restore() {
     };
     show();
     set_state(t.trim().parse().unwrap_or(ABS_ALWAYSONTOP));
+    bars.iter().for_each(|h| unveil(*h));
     // Not before Explorer has answered. If it never does, there still is something for the guard to go by.
     let _ = std::fs::remove_file(note());
     // Another copy that is still running may have hidden it in the meantime.
     show();
+    bars.iter().for_each(|h| unveil(*h));
 }
 
 /// A taskbar that hides itself can come back stuck in view, until the pointer passes over it.
@@ -312,6 +362,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_taskbar_made_transparent_comes_back_as_it_was() {
+        // Never shown, and not a taskbar: only the way there and back.
+        let window = |style| unsafe { CreateWindowExW(style, w!("STATIC"), None, WS_POPUP, 0, 0, 10, 10, None, None, None, None).unwrap() };
+        let style = |h| unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) };
+        let alpha = |h| {
+            let mut a = 1;
+            unsafe { GetLayeredWindowAttributes(h, None, Some(&mut a), None) }.is_ok().then_some(a)
+        };
+        let h = window(WS_EX_TOOLWINDOW);
+        let before = style(h);
+        unveil(h);
+        assert_eq!(style(h), before, "nothing to give back");
+        veil(h);
+        assert_eq!(alpha(h), Some(0));
+        // The program starts again after a crash.
+        veil(h);
+        assert_eq!(alpha(h), Some(0));
+        unveil(h);
+        assert_eq!((style(h), alpha(h)), (before, None));
+        assert!(unsafe { GetPropW(h, VEILED) }.is_invalid());
+
+        let other = window(WS_EX_TOOLWINDOW | WS_EX_LAYERED);
+        unsafe { SetLayeredWindowAttributes(other, COLORREF(0), 200, LWA_ALPHA).unwrap() };
+        veil(other);
+        unveil(other);
+        assert_eq!(alpha(other), Some(200), "another program's work stays");
+        unsafe {
+            DestroyWindow(h).unwrap();
+            DestroyWindow(other).unwrap();
+        }
+    }
     #[test]
     fn strip_rect_and_work_area_check_top_and_bottom() {
         let m = crate::util::Monitor { id: 1, name: String::new(), x: -1920, y: 120, w: 1920, h: 1200, scale: 1.0, primary: false };

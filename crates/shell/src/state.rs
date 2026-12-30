@@ -25,6 +25,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// How long the pill still shows a player that was paused, in case it goes on.
+const LINGER: Duration = Duration::from_secs(5);
+
 /// Something that can be shown in a piece of glass.
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
@@ -116,6 +119,19 @@ pub enum Menu {
     Block(Block),
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
+    /// One of the signs on the bar, with what the taskbar of Windows offers for it.
+    Sign(Sign),
+}
+
+/// What stands beside the clock, and the clock itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sign {
+    Microphone,
+    Camera,
+    Network,
+    Sound,
+    Battery,
+    Clock,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -635,6 +651,8 @@ pub struct State {
     pub told: Option<Told>,
     pub touch: Option<Touch>,
     pub volume_until: Option<Instant>,
+    /// A player that was paused is in the pill for so long. See `State::played`.
+    pub track_until: Option<Instant>,
     pub tray: Vec<os::tray::Icon>,
 
     pub weather: Option<Weather>,
@@ -756,6 +774,7 @@ impl State {
             told: None,
             touch: None,
             volume_until: None,
+            track_until: None,
             tray: vec![],
             weather: None,
             towns: vec![],
@@ -898,17 +917,30 @@ impl State {
             Pill::Code
         } else if self.timer.is_some() {
             Pill::Timer
-        } else if self.track.as_ref().is_some_and(|t| t.playing) {
+        } else if self.plays() {
             Pill::Media
         } else if let Some((start, title)) = self.next_event() {
             Pill::Next(start, title.into())
         } else if !self.busy_agents().is_empty() {
             Pill::Agents
-        } else if self.track.is_some() {
+        } else if self.track.is_some() && (self.track_until.is_some_and(|t| t > now) || self.behind.iter().any(|b| b.track.playing)) {
             Pill::Media
         } else {
             Pill::Idle
         }
+    }
+    /// To be told whenever a player starts, stops or makes way for another, with whether there was music before. One that is
+    /// only open somewhere, like a video in a tab, does not hold the pill: paused, it leaves it after a moment.
+    pub fn played(&mut self, before: bool, now: Instant) {
+        if self.plays() {
+            self.track_until = None;
+        } else if before {
+            self.track_until = Some(now + LINGER);
+        }
+    }
+    /// Whether the player that is followed does play.
+    pub fn plays(&self) -> bool {
+        self.track.as_ref().is_some_and(|t| t.playing)
     }
     /// Whether all the words stand beside the home panel while that is open.
     pub fn words_at_home(&self) -> bool {
@@ -969,6 +1001,23 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn song(playing: bool) -> os::media::Track {
+        os::media::Track {
+            id: 1,
+            app: "x".into(),
+            title: "Song".into(),
+            artist: "Singer".into(),
+            album: String::new(),
+            cover: None,
+            playing,
+            position: 0.0,
+            duration: 100.0,
+            at: Instant::now(),
+            can_next: true,
+            can_prev: true,
+            can_seek: true,
+        }
+    }
     #[test]
     fn a_card_of_headphones_waits_for_the_volume_and_for_nothing_else() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
@@ -982,6 +1031,36 @@ mod tests {
         assert_eq!(st.pill(), Pill::Volume);
         (st.volume_until, st.headset) = (None, card(now));
         assert_eq!(st.pill(), Pill::Timer);
+    }
+    #[test]
+    fn a_paused_player_leaves_the_pill_after_a_moment() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let now = Instant::now();
+        // A video that waits in a tab since before we came.
+        st.track = Some(song(false));
+        st.played(false, now);
+        assert_eq!((st.pill(), st.track_until), (Pill::Idle, None));
+        let play = |st: &mut State, on: bool, at: Instant| {
+            let before = st.plays();
+            st.track.as_mut().unwrap().playing = on;
+            st.played(before, at);
+        };
+        play(&mut st, true, now);
+        assert_eq!((st.pill(), st.track_until), (Pill::Media, None));
+        play(&mut st, false, now);
+        assert_eq!((st.pill(), st.track_until), (Pill::Media, Some(now + LINGER)), "it may go on");
+        // What else it tells while it is paused does not count as playing.
+        play(&mut st, false, now + LINGER / 2);
+        assert_eq!(st.track_until, Some(now + LINGER));
+        play(&mut st, true, now);
+        play(&mut st, false, now - LINGER);
+        assert_eq!(st.pill(), Pill::Idle);
+        // There is music all the same: the one behind plays.
+        st.behind = vec![Behind { track: song(true), cover: None }];
+        assert_eq!(st.pill(), Pill::Media);
+        st.behind.clear();
+        play(&mut st, true, now);
+        assert_eq!(st.pill(), Pill::Media);
     }
     #[test]
     fn the_chosen_name_goes_before_that_of_windows() {
@@ -1020,21 +1099,7 @@ mod tests {
         let says = |st: &State| (st.said().now, st.said().next);
         let two = |a: &str, b: &str| (a.to_string(), b.to_string());
         assert_eq!(says(&st), two("", ""));
-        st.track = Some(os::media::Track {
-            id: 1,
-            app: "x".into(),
-            title: "Song".into(),
-            artist: "Singer".into(),
-            album: String::new(),
-            cover: None,
-            playing: true,
-            position: 0.0,
-            duration: 100.0,
-            at: Instant::now(),
-            can_next: true,
-            can_prev: true,
-            can_seek: true,
-        });
+        st.track = Some(song(true));
         st.line = Some(1);
         assert_eq!(says(&st), two("Song", "Singer"));
         st.lyrics = Lyrics::parse("[00:10.00]One\n[00:12.00]Two\n[00:14.00]\n[00:40.00]Three").map(Arc::new);
@@ -1044,6 +1109,7 @@ mod tests {
         }
         st.line = Some(0);
         st.track.as_mut().unwrap().playing = false;
+        st.played(true, Instant::now());
         assert_eq!(says(&st), two("Song", "Singer"), "nobody sings while it is paused");
         // The icons next to the pill do not move with the words.
         st.cfg.bar.lyrics = smooth_core::config::Lyrics::Pill;

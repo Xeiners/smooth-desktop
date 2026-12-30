@@ -214,6 +214,8 @@ pub struct App {
     pub repeat: Option<(i64, u32)>,
     pub grab: crate::input::Grab,
     pub focus_tray: bool,
+    /// The menu that this click has closed. On what it belongs to, the click does no more than that.
+    pub put_away: Option<What>,
     pub focus: Option<(isize, Slot, Place)>,
     /// What the place with the focus is called.
     pub focus_name: String,
@@ -361,6 +363,7 @@ impl App {
             repeat: None,
             grab: crate::input::Grab::None,
             focus_tray: false,
+            put_away: None,
             focus: None,
             focus_name: String::new(),
             soft: false,
@@ -621,7 +624,16 @@ impl App {
         }
         // When does what the pill shows run out?
         let now = Instant::now();
-        let ends = [self.st.volume_until, self.st.headset.as_ref().map(|h| h.until), self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until), self.st.zone.said.as_ref().map(|s| s.until), self.st.told.as_ref().map(|t| t.until)];
+        let ends = [
+            self.st.volume_until,
+            self.st.track_until,
+            self.st.headset.as_ref().map(|h| h.until),
+            self.st.toast.as_ref().map(|t| t.until),
+            self.st.code.as_ref().map(|c| c.until),
+            self.st.shot.map(|s| s.until),
+            self.st.zone.said.as_ref().map(|s| s.until),
+            self.st.told.as_ref().map(|t| t.until),
+        ];
         if let Some(t) = ends.into_iter().flatten().filter(|t| *t > now).min() {
             self.cancel(Tick::Pill);
             self.at(Tick::Pill, t);
@@ -1361,6 +1373,9 @@ impl App {
             // The one in front is not to be seen any more: rather one that does play.
             all.rotate_left(i);
             self.follow(all[0].id);
+        } else if let Some(i) = started(&all, &self.st.behind) {
+            all.rotate_left(i);
+            self.follow(all[0].id);
         }
         let t = (!all.is_empty()).then(|| all.remove(0));
         self.line_up(all);
@@ -1382,7 +1397,9 @@ impl App {
             None if t.is_some() && same && self.st.cover.is_some() => self.after(Tick::Bare, 900),
             None => self.st.cover = None,
         }
+        let before = self.st.plays();
         self.st.track = t;
+        self.st.played(before, now);
         self.dirty |= topic::MEDIA;
         self.find_words(false);
     }
@@ -1429,9 +1446,10 @@ impl App {
             return;
         }
         let next = st.behind.remove(0);
-        let id = next.track.id;
+        let (id, before) = (next.track.id, st.plays());
         let (track, cover) = (st.track.replace(next.track), std::mem::replace(&mut st.cover, next.cover));
         st.behind.extend(track.map(|track| Behind { track, cover }));
+        st.played(before, Instant::now());
         self.cancel(Tick::Bare);
         self.follow(id);
         self.dirty |= topic::MEDIA;
@@ -2714,6 +2732,12 @@ struct Heard {
     /// The last window of each player.
     windows: HashMap<String, isize>,
 }
+/// Which player comes to the front by itself: one that starts while the one that was chosen last is silent. One that did play
+/// when it was put behind stays there.
+fn started(all: &[os::media::Track], behind: &[Behind]) -> Option<usize> {
+    let before = |id| behind.iter().any(|b| b.track.id == id && b.track.playing);
+    all.iter().position(|t| t.playing && !before(t.id)).filter(|_| !all[0].playing)
+}
 /// Whether a player stays in sight. Closing the window of a film ends it; music that goes on without a window
 /// was sent to the background, and may be paused there.
 #[derive(Default)]
@@ -2743,6 +2767,32 @@ fn active_levels(listening: bool, playing: bool, incoming: [f32; os::audio::BAND
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_player_that_starts_takes_the_place_of_a_silent_one() {
+        let one = |id, playing| os::media::Track {
+            id,
+            app: "x".into(),
+            title: "Song".into(),
+            artist: String::new(),
+            album: String::new(),
+            cover: None,
+            playing,
+            position: 0.0,
+            duration: 100.0,
+            at: Instant::now(),
+            can_next: true,
+            can_prev: true,
+            can_seek: true,
+        };
+        let behind = |id, playing| Behind { track: one(id, playing), cover: None };
+        assert_eq!(started(&[], &[]), None);
+        assert_eq!(started(&[one(1, false), one(2, false), one(3, true)], &[behind(2, false), behind(3, false)]), Some(2));
+        assert_eq!(started(&[one(1, false), one(2, true)], &[]), Some(1), "one that is new");
+        // Somebody looks at the silent one while the other plays, or listens to the one in front.
+        assert_eq!(started(&[one(1, false), one(2, true)], &[behind(2, true)]), None);
+        assert_eq!(started(&[one(1, true), one(2, true)], &[behind(2, false)]), None);
+        assert_eq!(started(&[one(1, false), one(2, false)], &[behind(2, true)]), None);
+    }
     #[test]
     fn a_player_goes_with_its_window() {
         let (t, s) = (Instant::now(), Duration::from_secs(1));

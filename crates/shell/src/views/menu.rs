@@ -213,6 +213,19 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             i(g::RESTART, tr("Restart"), Act::Session(Session::Restart)),
             i(g::POWER, tr("Shut down"), Act::Session(Session::ShutDown)),
         ],
+        Menu::Sign(sign) => {
+            // The same lines in the same order as on the taskbar of Windows, and they open the same.
+            let set = |label, page: &str| i(g::SETTINGS, label, Act::Url(format!("ms-settings:{page}")));
+            let help = |label, with: &str| i(NONE, label, Act::Url(format!("ms-contact-support://{with}")));
+            match sign {
+                Sign::Sound => vec![help(tr("Troubleshoot sound problems"), "windows-speaker-icon"), None, set(tr("Open volume mixer"), "apps-volume"), set(tr("Sound settings"), "sound")],
+                Sign::Network => vec![help(tr("Diagnose network problems"), "?ActivationType=NetworkDiagnostics&invoker=SystemTrayIcon"), None, set(tr("Network and internet settings"), "network")],
+                Sign::Battery => vec![set(tr("Power and sleep settings"), "powersleep")],
+                Sign::Clock => vec![set(tr("Adjust date and time"), "dateandtime"), set(tr("Notification settings"), "notifications")],
+                Sign::Microphone => vec![set(tr("Microphone privacy settings"), "privacy-microphone"), set(tr("Sound settings"), "sound")],
+                Sign::Camera => vec![set(tr("Camera privacy settings"), "privacy-webcam")],
+            }
+        }
         Menu::Tray(pid, key) => {
             let (glyph, label) = if st.cfg.bar.tray_pins.contains(key) { (g::UNPIN, tr("Unpin from the bar")) } else { (g::PIN, tr("Pin to the bar")) };
             let mut rows = vec![];

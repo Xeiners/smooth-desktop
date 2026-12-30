@@ -173,6 +173,8 @@ goes, and a screenshot that nobody took flies back to its place.
    If Explorer is down at that moment, the guard keeps trying for ten minutes.
 3. If both die, the next start (or `smooth-desktop --restore`) finds the file.
 4. If Explorer restarts, it broadcasts `TaskbarCreated`. The new taskbar is hidden again.
+5. Explorer shows its taskbar for a moment whenever a screenshot begins or ends. So it is fully transparent as well (`veil`), and nobody sees it before it
+   is hidden again. A property on the window says that this was us; it is visible again before anything else is put back.
 
 Whoever asks Explorer for something waits for its answer. That is what the thread `taskbar` is for: the interface only ever leaves a
 request there and goes on, even if Explorer never answers. On the way out it waits two seconds, and leaves the rest to the guard.
@@ -187,6 +189,10 @@ What a screen shows of the bar is one of four things (`Side` in `shell/overlay.r
 of the screen, or nothing. A pure function decides, from whether the bar is unwanted there (a full-screen window, the setting, a window that
 reaches it), whether the pointer called it back, whether something of it is open, and whether the pill has something to say.
 
+- The pill keeps a player that was paused for five seconds and then goes back to its greeting (`State::played`): browsers offer a player for as long as a tab
+  is open. One timer, set to that moment, ends it. The home panel still has the player.
+- The signs beside the clock are one button for the left hand and several for the right one (`Spot::parts`): each has the lines the taskbar of Windows has for it, with the
+  same addresses (`Menu::Sign`). These were read from `SystemTray.dll`, and the words from its resources.
 - The islands are one row in the middle of the screen. A pill that comes out alone takes the middle itself, and slides to its place in the row
   if the rest of the bar follows.
 - With nothing to show, the window is hidden too, so the system can hand the screen to a video or a game directly.
@@ -242,8 +248,8 @@ It comes out of the pill as a drop (`compose/drip.rs`), and nothing of it exists
   opens. Which drawing shows is an expression of the two shapes in the compositor, so the bridge can neither lag nor come at the wrong moment, and our
   thread sleeps meanwhile. Opened again while it is on its way back, it turns round where it is.
 - A bar that is hidden sends out the pill alone, and the drop comes with it.
-- The field stands next to the pill and the best answer next to the field, so with the bar at the bottom the list grows upwards (`Out::from_end`). The keys follow
-  that: up goes on to the next answer. The mark on the chosen line is one shape, which the compositor slides from line to line.
+- The field stands next to the pill and the best answer next to the field, so with the bar at the bottom the list grows upwards (`Out::from_end`, which the chrome has to
+  say too, or the list is seen scrolling there). The keys follow that: up goes on to the next answer. The mark on the chosen line is one shape, which the compositor slides from line to line.
 - It has two sizes, the line and the whole list. The height does not follow the number of answers, which is another one with every letter.
 - New letters take the list back to the best answer (`App::rewind`). Files that are found later do not: a list turned by hand stays where it is until the next
   letter or arrow key (`App::browsed`), and an answer that changes nothing to be seen draws nothing.
@@ -460,7 +466,7 @@ Every file is written next to the old one and then swapped in, so a power cut le
 
 - `smooth-desktop --try` starts beside the taskbar and takes no keys.
 - `smooth-desktop --render <view> out.png [light] [top] [pl] [scale=1.5] [wall=picture.jpg]` paints one view with made-up data and no window: `bar`, `home`,
-  `month`, `notes`, `start`, `search`, `search-code`, `find`, `find-results`, `find-code`, `find-asks`, `menu-file`, `keys-new`, `clips`, `clips-pictures`, `clips-rich`, `clips-colour`, `retouch`, `retouch-text`, `shot`, `quick`, `quick-tiles`, `quick-tiles-order`, `words`, `home-words`, `hotspot`, `project`, `wifi`, `sound`, `weather`, `switcher`, `settings-look`, `settings-about`, `pill-timer`, `mixer`, `mixer-beyond`,
+  `month`, `notes`, `start`, `search`, `search-code`, `find`, `find-results`, `find-code`, `find-asks`, `menu-file`, `menu-sound`, `keys-new`, `clips`, `clips-pictures`, `clips-rich`, `clips-colour`, `retouch`, `retouch-text`, `shot`, `quick`, `quick-tiles`, `quick-tiles-order`, `words`, `home-words`, `hotspot`, `project`, `wifi`, `sound`, `weather`, `switcher`, `settings-look`, `settings-about`, `pill-timer`, `mixer`, `mixer-beyond`,
   `pill-headphones`, `pill-headphones-new`, `pill-headphones-gone`, `drop`, `zone`, `zone-links`, `zone-phone`, `zone-code`, `zone-talk`, `zone-over`, `pill-send`, `pill-phone`…
 - `smooth-desktop --render layers <folder> <view>…` takes views apart: the content without the glass, icons on their own, and `layers.json` with where it all goes.
   Views can have a value there, such as `pill-volume:0.4` or `search:timer 10`. The pictures of the README are put together from these.

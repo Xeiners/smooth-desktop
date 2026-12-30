@@ -142,6 +142,8 @@ pub struct Spot {
     pub act: Act,
     /// Right click.
     pub alt: Act,
+    /// Right click where more than one thing stands on it: how far each reaches from its left edge.
+    pub parts: Vec<(f32, Act)>,
     /// For screen readers.
     pub label: String,
     /// What it shows at the moment, also for them; may change while the button is held.
@@ -159,6 +161,13 @@ pub struct Spot {
     pub take: Option<u64>,
     /// The sprite that gives way when this is pressed.
     pub pic: Option<String>,
+}
+
+impl Spot {
+    /// What the right button does so far from its left edge.
+    pub fn alt_at(&self, x: f32) -> &Act {
+        self.parts.iter().find(|p| x < p.0).map_or(&self.alt, |p| &p.1)
+    }
 }
 
 /// A picture that keeps its identity between redraws, so it can glide to its new place.
@@ -320,6 +329,7 @@ impl<'a, 'p> Ui<'a, 'p> {
             r,
             act,
             alt: Act::None,
+            parts: vec![],
             label: label.into(),
             detail: String::new(),
             role: Role::Button,

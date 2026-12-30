@@ -395,6 +395,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "weather" => What::Weather,
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-bar" => What::Menu(Menu::Bar),
+        "menu-microphone" => What::Menu(Menu::Sign(Sign::Microphone)),
+        "menu-camera" => What::Menu(Menu::Sign(Sign::Camera)),
+        "menu-network" => What::Menu(Menu::Sign(Sign::Network)),
+        "menu-sound" => What::Menu(Menu::Sign(Sign::Sound)),
+        "menu-battery" => What::Menu(Menu::Sign(Sign::Battery)),
+        "menu-clock" => What::Menu(Menu::Sign(Sign::Clock)),
         "find-tool" => {
             st.drafts.insert(Field::Search, TextBox::new("disk management"));
             st.field = Some(Field::Search);
@@ -1183,6 +1189,44 @@ mod tests {
         Behind { track, cover }
     }
     #[test]
+    fn each_sign_on_the_bar_has_a_menu_of_its_own() {
+        let _queue = unsafe {
+            let _ = RoInitialize(RO_INIT_SINGLETHREADED);
+            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_NONE }).unwrap()
+        };
+        let gfx = Gfx::new().unwrap();
+        let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+        let mut st = demo(true, None, None);
+        let sign = |a: &Act| match a {
+            Act::Open(What::Menu(Menu::Sign(s))) => Some(*s),
+            _ => None,
+        };
+        // From left to right, a menu every two pixels, and how wide each one is.
+        let menus = |st: &State| {
+            let mut out = Out::default();
+            let (w, h) = views::size(st, &gfx.shared, ctx, &What::Island(Island::Status));
+            gfx.offscreen(w as u32, h as u32, 1.0, |p| out = page(p, st, ctx, &What::Island(Island::Status))).unwrap();
+            let s = out.spots.iter().find(|s| matches!(s.act, Act::Toggle(What::Quick(Quick::Main))) && !s.parts.is_empty()).unwrap();
+            let mut all: Vec<(Sign, f32)> = vec![];
+            for x in (0..(s.r.w / 2.0) as u32).map(|x| x as f32 * 2.0) {
+                let now = sign(s.alt_at(x)).unwrap();
+                match all.last_mut() {
+                    Some(l) if l.0 == now => l.1 += 2.0,
+                    _ => all.push((now, 2.0)),
+                }
+            }
+            assert!(all.iter().all(|a| a.1 >= 18.0), "wide enough to be hit: {all:?}");
+            assert!(out.spots.iter().any(|s| sign(&s.alt) == Some(Sign::Clock)));
+            all.into_iter().map(|a| a.0).collect::<Vec<_>>()
+        };
+        (st.in_use.microphone, st.in_use.camera) = Default::default();
+        assert_eq!(menus(&st), [Sign::Network, Sign::Sound, Sign::Battery]);
+        (st.in_use.microphone, st.in_use.camera) = (vec!["Chat".into()], vec!["Chat".into()]);
+        assert_eq!(menus(&st), [Sign::Microphone, Sign::Camera, Sign::Network, Sign::Sound, Sign::Battery]);
+        st.battery = None;
+        assert_eq!(menus(&st), [Sign::Microphone, Sign::Camera, Sign::Network, Sign::Sound]);
+    }
+    #[test]
     fn players_lie_on_each_other_and_change_places() {
         let _queue = unsafe {
             let _ = RoInitialize(RO_INIT_SINGLETHREADED);
@@ -1399,7 +1443,7 @@ mod tests {
         };
         let gfx = Gfx::new().unwrap();
         let sh = &gfx.shared;
-        let mut names: Vec<String> = "home home-exact home-undo month notes start search search:file search-code find find-results find-code find-asks menu-project menu-file menu-folder menu-result code clips clips-pictures clips-search clips-rich clips-colour clips-sure clips-sure-beside clips-pictures-sure clips-undo clips-pinned shot-sure retouch retouch-crop retouch-text retouch-shot shot switcher windows media-preview quick tray-quick tray-pins wifi bluetooth mixer sound power weather menu menu-language menu-start menu-uninstall welcome0 welcome1 welcome2 pill-toast pill-agent pill-code pill-timer pill-music drop zone zone-links zone-phone zone-code zone-again zone-talk zone-over lyrics lyrics-large menu-lyrics words"
+        let mut names: Vec<String> = "home home-exact home-undo month notes start search search:file search-code find find-results find-code find-asks menu-microphone menu-camera menu-network menu-sound menu-battery menu-clock menu-project menu-file menu-folder menu-result code clips clips-pictures clips-search clips-rich clips-colour clips-sure clips-sure-beside clips-pictures-sure clips-undo clips-pinned shot-sure retouch retouch-crop retouch-text retouch-shot shot switcher windows media-preview quick tray-quick tray-pins wifi bluetooth mixer sound power weather menu menu-language menu-start menu-uninstall welcome0 welcome1 welcome2 pill-toast pill-agent pill-code pill-timer pill-music drop zone zone-links zone-phone zone-code zone-again zone-talk zone-over lyrics lyrics-large menu-lyrics words"
             .split(' ')
             .map(String::from)
             .collect();
@@ -1423,12 +1467,14 @@ mod tests {
                 let mut ui = Ui::new(p, &st, ctx);
                 views::draw(&mut ui, what);
                 let out = ui.out;
-                let body = out.body;
+                let (body, end) = (out.body, out.from_end);
                 all.push(out.spots);
                 if let Some((a, h)) = body {
                     p.inner(rect(0.0, 0.0, a.w, h), |p| {
                         let mut ui = Ui::new(p, &st, ctx);
                         views::body(&mut ui, what);
+                        // The page asks the chrome, before there is a list: it would be seen scrolling to its end.
+                        assert_eq!(ui.out.from_end, end, "{full} starts at the wrong end");
                         all.push(ui.out.spots);
                     });
                 }

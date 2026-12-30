@@ -325,25 +325,37 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             }
             tray(f, st, ctx);
             let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
+            // They open the same panel, but each has a menu of its own. One ends in the middle of the gap to the next.
+            let mut ends = vec![];
             chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
                 if !st.in_use.microphone.is_empty() {
                     f.icon(g::MIC, 13.0, c.warn);
+                    ends.push((f.x + 3.5, Sign::Microphone));
                     f.gap(7.0);
                 }
                 if !st.in_use.camera.is_empty() {
                     f.icon(g::CAMERA, 13.0, c.good);
+                    ends.push((f.x + 3.5, Sign::Camera));
                     f.gap(7.0);
                 }
                 f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim });
+                ends.push((f.x + 4.0, Sign::Network));
                 f.gap(8.0);
                 f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text });
+                ends.push((f.x + 4.0, Sign::Sound));
                 if let Some(b) = &st.battery {
+                    ends.push((f.x, Sign::Battery));
                     f.gap(8.0);
                     f.icon(battery_glyph(b), 17.0, if b.percent <= 10 && !b.plugged { c.bad } else { c.text });
                     f.gap(3.0);
                     f.sized(&smooth_core::i18n::percent(b.percent), "88%", 12.5, 400, c.dim);
                 }
             });
+            if let Some(s) = f.ui.as_mut().and_then(|ui| ui.out.spots.last_mut()) {
+                s.parts = ends.into_iter().map(|(x, sign)| (x - s.r.x, Act::Open(What::Menu(Menu::Sign(sign))))).collect();
+                // The last one has the rest.
+                s.parts.last_mut().unwrap().0 = f32::INFINITY;
+            }
             let now = smooth_core::i18n::long_date(day) + ", " + &st.clock(minutes(st.now));
             // Only to be read. The pill opens the home panel.
             chunk(f, tr("Clock"), now, Act::None, &mut |f| {
@@ -351,6 +363,9 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.gap(7.0);
                 f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 13.5, 600, c.text);
             });
+            if let Some(s) = f.ui.as_mut().and_then(|ui| ui.out.spots.last_mut()) {
+                s.alt = Act::Open(What::Menu(Menu::Sign(Sign::Clock)));
+            }
             f.gap(4.0);
             return;
         }

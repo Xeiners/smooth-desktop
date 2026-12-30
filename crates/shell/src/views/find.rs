@@ -119,6 +119,8 @@ pub(super) fn found(ui: &mut Ui, a: Rect, keys: Rect, lines: u32, up: bool) {
     let high = (lines as f32 * results::ROW).min(a.h);
     let list = rect(a.x + PAD, if up { a.bottom() - high } else { a.y }, a.w - PAD * 2.0, high);
     ui.out.body = Some((list, results::total(st).max(high)));
+    // Known before the list is painted: one that starts at the other end would be seen scrolling to the best answer.
+    ui.out.from_end = up;
     let mut keys = rect(keys.x, if up { keys.y + PAD * 1.5 } else { keys.y + PAD }, keys.w, results::KEYS).inset(EDGE, 0.0);
     match results::heading(st) {
         Some(t) => {

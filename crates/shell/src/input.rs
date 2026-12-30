@@ -84,7 +84,10 @@ impl App {
                 }
             }
             Ev::Press(h, b, x, y) => self.press(h, b, x, y),
-            Ev::Release(h, b, x, y) => self.release(h, b, x, y),
+            Ev::Release(h, b, x, y) => {
+                self.release(h, b, x, y);
+                self.put_away = None;
+            }
             // Letting go ourselves also reports this, perhaps after the next press.
             Ev::Lost if !win::captured() => self.let_go(),
             Ev::Wheel(h, d, x, y) => self.wheel(h, d, x, y),
@@ -432,10 +435,14 @@ impl App {
         self.hide_tip();
         self.show_focus(None);
         let hit = self.screens[n].hit(&self.st, x, y);
+        self.put_away = None;
         if self.shown.menu.is_some() && !matches!(hit, Some((Slot::Menu, _))) {
+            self.put_away = self.shown.menu.as_ref().map(|p| p.what.clone());
             self.close_menu();
-            // The menu was in the way of whatever is under it: this click only closed it.
-            return;
+            // The menu was in the way of whatever is under it: this click only closed it. The right button goes on to the next menu.
+            if button != Button::Right {
+                return;
+            }
         }
         if let Some(p) = self.edge_at(n, x, y).filter(|_| button == Button::Left) {
             win::capture(Some(h));
@@ -446,7 +453,9 @@ impl App {
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
             // On an empty part of the bar the right button still means the bar's menu.
             if self.is_island(n, slot) && button == Button::Right {
-                self.open_menu(What::Menu(Menu::Bar), self.screens[n].m.id, x, y);
+                if self.put_away != Some(What::Menu(Menu::Bar)) {
+                    self.open_menu(What::Menu(Menu::Bar), self.screens[n].m.id, x, y);
+                }
             } else {
                 self.record(None);
                 self.set_field(self.home_field());
@@ -568,7 +577,8 @@ impl App {
                             (self.st.selected, self.st.armed) = (i, None);
                             self.dirty |= topic::SEARCH;
                         }
-                        let act = match (&spot.alt, slot) {
+                        let alt = spot.alt_at(x - from.x).clone();
+                        let act = match (&alt, slot) {
                             (Act::None, _) if self.is_island(n, slot) => Act::Open(What::Menu(Menu::Bar)),
                             (Act::TrayMenu(i), _) if win::held(VK_SHIFT) => {
                                 let Some(icon) = self.st.tray.get(*i) else { return };
@@ -576,7 +586,7 @@ impl App {
                                 let end = (pid != 0 && !wins::is_shell(pid)).then_some(pid);
                                 Act::Open(What::Menu(Menu::Tray(end, icon.pin_key.clone())))
                             }
-                            _ => spot.alt,
+                            _ => alt,
                         };
                         self.act(act, at);
                     }

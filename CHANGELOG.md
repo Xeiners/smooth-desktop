@@ -73,6 +73,14 @@
   click on the button closes it. The pinned apps lie next to the bar, right above the pointer.
 - There is one search. Its line floats over Start, the same as the one of the quick search, and what is found takes the place of the apps below it.
 - The pill stays where it is, with the song or whatever goes on, when you open the home panel, the clipboard or the Drop Zone. They come out of it, and another click on it closes them.
+- The pill goes back to its greeting five seconds after the music or the video was paused, instead of showing it for as long as its tab is open. A click on the pill
+  still has the player, to go on with it. A player that starts takes the place of one that is paused.
+- What the search finds is there at once with the best answer next to the line. With the bar at the bottom, the list used to show its other end first and scroll.
+- The right button on the network, the volume, the battery, the clock and the microphone on the bar brings up what the taskbar of Windows has for each of them, such as
+  "Open volume mixer" and "Sound settings", instead of the menu of the bar. That one is still there on the pill and next to the apps.
+- Every click of the right button counts, however fast it follows the one before. With a menu open, it goes straight on to the menu of something else; on the same thing it
+  closes the menu.
+- The taskbar of Windows no longer flashes when a screenshot begins or ends, and no longer gets into the picture.
 - Deleting something you copied takes a second click: the first one turns the sign into the word. What you pinned cannot be deleted before you unpin it. The button
   that cleared the whole list is gone.
 - "Floating panels" is now "Floating quick settings": these are the only ones that still take the place of their island.

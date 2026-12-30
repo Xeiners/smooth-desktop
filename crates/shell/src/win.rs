@@ -146,6 +146,15 @@ pub fn cross_cursor(on: bool) {
         set_cursor();
     }
 }
+/// The button that goes down with this message. Windows has another one for a click that soon follows the last.
+fn pressed(m: u32) -> Option<Button> {
+    Some(match m {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => Button::Left,
+        WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => Button::Right,
+        WM_MBUTTONDOWN | WM_MBUTTONDBLCLK => Button::Middle,
+        _ => return None,
+    })
+}
 /// Whether the last click was the second of a double click.
 pub fn twice() -> bool {
     TWICE.get()
@@ -209,18 +218,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 WATCHED.set(0);
                 push(Ev::Leave(me));
             }
-            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            m if pressed(m).is_some() => {
                 let (sx, sy) = screen(x, y);
                 TWICE.set(m == WM_LBUTTONDBLCLK);
-                push(Ev::Press(me, Button::Left, sx, sy));
-            }
-            WM_RBUTTONDOWN => {
-                let (sx, sy) = screen(x, y);
-                push(Ev::Press(me, Button::Right, sx, sy));
-            }
-            WM_MBUTTONDOWN => {
-                let (sx, sy) = screen(x, y);
-                push(Ev::Press(me, Button::Middle, sx, sy));
+                push(Ev::Press(me, pressed(m).unwrap(), sx, sy));
             }
             WM_LBUTTONUP => {
                 let (sx, sy) = screen(x, y);
@@ -571,6 +572,12 @@ pub fn call(c: Call) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_quick_second_click_counts_with_every_button() {
+        assert_eq!([WM_LBUTTONDBLCLK, WM_RBUTTONDBLCLK, WM_MBUTTONDBLCLK].map(pressed), [Some(Button::Left), Some(Button::Right), Some(Button::Middle)]);
+        assert_eq!([WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN].map(pressed), [Some(Button::Left), Some(Button::Right), Some(Button::Middle)]);
+        assert_eq!([WM_LBUTTONUP, WM_RBUTTONUP, WM_MOUSEMOVE].map(pressed), [None; 3]);
+    }
     #[test]
     fn utf16_cursor_handles_cjk_and_surrogates() {
         assert_eq!(utf16_to_char_offset("hai'hao", 3), 3);

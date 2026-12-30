@@ -55,6 +55,7 @@ impl App {
         }
         match a {
             Act::None | Act::Slide(_) => {}
+            Act::Open(w @ What::Menu(_)) if self.put_away.as_ref() == Some(&w) => {}
             Act::Open(What::Menu(m)) => {
                 // A menu of the bar has nothing to do with the panel that is open next to it.
                 if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(&self.st, p) != Some(i))) {
@@ -161,8 +162,10 @@ impl App {
             Act::Media(c) => {
                 if c == media::Cmd::Toggle {
                     // Do not wait for the player to answer.
+                    let (now, before) = (Instant::now(), self.st.plays());
                     if let Some(t) = &mut self.st.track {
-                        (t.position, t.at, t.playing) = (t.now(), Instant::now(), !t.playing);
+                        (t.position, t.at, t.playing) = (t.now(), now, !t.playing);
+                        self.st.played(before, now);
                         self.dirty |= topic::MEDIA;
                     }
                 }
