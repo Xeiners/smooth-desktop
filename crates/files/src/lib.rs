@@ -28,6 +28,7 @@ mod everything;
 mod handlers;
 use handlers::*;
 mod zipx; // our own ZIP engine (deflate, inflate, container)
+pub mod pack; // files and folders as one ZIP, for the shell to send
 mod jobs; // our own copier, ZIP packer, ZIP/7z unpacker (background, progress in the status line)
 mod in_use; mod exact; // exact: files whose name an ordinary path cannot say
 mod ask_box; // our questions and notices, in place of the white boxes of Windows
@@ -107,6 +108,8 @@ mod desk;
 
 /// The desktop of Windows with our menu.
 mod ondesk;
+/// What the bar's search wants done with a file.
+mod onfile;
 
 /// The file manager in a process of its own, until its last window closes.
 pub fn run() {
@@ -135,7 +138,8 @@ pub fn run() {
         return;
     }
     let desktop = winrust_common::launch::args().nth(1).as_deref() == Some("--desktop");
-    let on_desk = ondesk::asked();
+    let on_file = onfile::asked();
+    let on_desk = on_file || ondesk::asked();
     if !desktop && !bin && !on_desk && startup::forward_file_window() { return; }
     let _desktop_guard = if desktop {
         match claim_desktop_instance() {
@@ -183,6 +187,8 @@ pub fn run() {
             let d = CreateWindowExW(WS_EX_TOOLWINDOW, pm.as_ptr(), w("rs-desktop").as_ptr(), WS_POPUP, vx, vy, vw, vh, 0 as _, 0 as _, inst, ptr::null());
             SetWindowPos(d, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
             ptr::null_mut()
+        } else if on_file {
+            onfile::start(inst)
         } else if on_desk {
             ondesk::start(inst)
         } else {

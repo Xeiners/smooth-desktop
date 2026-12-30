@@ -1,6 +1,7 @@
 //! What was copied: the list under Win+V with a closer look at what is selected, and the card of a
 //! screenshot that was just taken.
 use super::home::ago;
+use super::retouch;
 use crate::icons::BIG;
 use crate::state::*;
 use crate::ui::*;
@@ -68,8 +69,8 @@ pub fn draw(ui: &mut Ui) {
             return ui.empty(a, g::SEARCH, tr("Nothing found"), st.draft(Field::Clips));
         }
         if !st.cfg.feeds.clipboard {
-            ui.empty(rect(a.x, a.y, a.w, a.h - 40.0), g::STASH, tr("What you copy is not remembered"), tr("You decide that in the settings, under Privacy"));
-            ui.button(rect(a.cx() - 80.0, a.cy() + 26.0, 160.0, 32.0), None, tr("Open settings"), Kind::Normal, Act::Open(What::Settings(Page::Privacy)));
+            ui.empty(rect(a.x, a.y, a.w, a.h - 40.0), g::STASH, tr("What you copy is not remembered"), tr("You decide that in the settings, under Clipboard"));
+            ui.button(rect(a.cx() - 80.0, a.cy() + 26.0, 160.0, 32.0), None, tr("Open settings"), Kind::Normal, Act::Open(What::Settings(Page::Clips)));
             return;
         }
         return ui.empty(a, g::STASH, tr("Nothing here yet"), tr("What you copy waits here for you"));
@@ -199,7 +200,7 @@ fn cell(ui: &mut Ui, i: &StashItem, r: Rect, n: usize) {
     ui.text(&title(i), line, 11.5, 400, c.dim);
 }
 
-fn base(path: &str) -> &str {
+pub fn base(path: &str) -> &str {
     path.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or(path)
 }
 /// What a copied thing is called.
@@ -222,12 +223,16 @@ pub fn title(i: &StashItem) -> String {
         StashKind::Code { code, .. } => super::bar::spaced(code),
     }
 }
+/// How long a text is. The spaces in it do not count.
+pub fn letters(t: &str) -> usize {
+    t.chars().filter(|c| !c.is_whitespace()).count()
+}
 /// A few words more.
 pub fn about(i: &StashItem) -> String {
     match &i.kind {
         StashKind::Image(_) => i.picture.map_or(String::new(), |p| format!("{} × {}", p.w, p.h)),
         StashKind::Code { from, .. } => tr("Code from {}").replace("{}", from),
-        StashKind::Text(t) => match t.chars().filter(|c| !c.is_whitespace()).count() {
+        StashKind::Text(t) => match letters(t) {
             n if n > 60 && i.link().is_none() => plural(n as u64, "character", "characters"),
             _ => String::new(),
         },
@@ -267,6 +272,15 @@ pub fn tile(ui: &Ui, i: &StashItem, r: Rect, radius: f32) {
     ui.p.icon(sign, r, (r.h * 0.4).min(22.0), c.dim);
 }
 
+/// What changing it means: drawing on a picture, writing in a text.
+fn words_for_change(i: &StashItem) -> &'static str {
+    if matches!(i.kind, StashKind::Image(_)) {
+        tr("Draw on it")
+    } else {
+        tr("Edit")
+    }
+}
+
 /// A closer look at what is selected, and all that can be done with it.
 fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
     let (st, c) = (ui.st, ui.c);
@@ -274,8 +288,10 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
     let mut a = a.inset(12.0, 12.0);
     let mut row = a.cut_bottom(36.0);
     let mut more = vec![(g::COPY, tr("Only copy"), Act::StashCopy(i.id))];
+    let change = retouch::able(i).then(|| (g::EDIT, words_for_change(i), Act::Touch(i.id)));
+    more.extend(change.clone());
     match &i.kind {
-        StashKind::Image(p) => more.extend([(g::EDIT, tr("Draw on it"), Act::Edit(p.clone())), (g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()))]),
+        StashKind::Image(_) => more.push((g::SAVE, tr("Save in Pictures"), Act::StashSave(i.id))),
         StashKind::Files(f) => more.extend(f.first().map(|f| (g::FOLDER, tr("Show in folder"), Act::Reveal(f.clone())))),
         StashKind::Text(_) => more.extend(i.link().map(|l| (g::GLOBE, tr("Open link"), Act::Url(l.into())))),
         StashKind::Code { .. } => {}
@@ -287,7 +303,18 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
     }
     row.cut_right(6.0);
     ui.button(row, None, tr("Paste"), Kind::Primary, Act::Paste(i.id));
-    a.cut_bottom(10.0);
+    a.cut_bottom(8.0);
+    // The other ways to have it: only its words, or the two ways to write a colour.
+    if i.rich.is_some() {
+        ui.button(a.cut_bottom(32.0), None, tr("Paste without formatting"), Kind::Normal, Act::PastePlain(i.id)).tip = Some("Shift + Enter".into());
+        a.cut_bottom(8.0);
+    } else if let Some(col) = i.color() {
+        for (r, t) in a.cut_bottom(32.0).columns(2, 8.0).into_iter().zip([col.hex(), col.numbers()]) {
+            ui.button(r, None, &t, Kind::Normal, Act::Copy(t.clone())).tip = Some(tr("Copy").into());
+        }
+        a.cut_bottom(8.0);
+    }
+    a.cut_bottom(2.0);
 
     let mut facts = vec![ago(st, i.at), about(i)];
     if let Some(p) = i.picture.filter(|p| p.bytes > 0) {
@@ -299,6 +326,12 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
         ui.center(&title(i), a.cut_bottom(22.0), 14.0, 600, c.text);
     }
     a.cut_bottom(8.0);
+    // A click on what one sees is the short way to change it.
+    if let Some((_, label, act)) = change {
+        let s = ui.spot(a, label, 12.0, act);
+        (s.glow, s.take) = (None, Some(i.id));
+        s.alt = Act::Open(What::Menu(Menu::Stash(i.id)));
+    }
 
     if let Some(p) = i.face() {
         // The small one stands in until the large one is there.
@@ -393,7 +426,7 @@ pub fn shot(ui: &mut Ui) {
         let r = a.center(w * k, h * k);
         ui.p.image(&b, r, if r.h > a.h - 2.0 && r.w > a.w - 2.0 { 18.0 } else { 6.0 }, 1.0);
     }
-    let s = ui.spot(a, &format!("{}: {}", tr("Screenshot"), tr("Draw on it")), 18.0, Act::Edit(p.into()));
+    let s = ui.spot(a, &format!("{}: {}", tr("Screenshot"), tr("Draw on it")), 18.0, Act::Touch(i.id));
     s.alt = Act::Open(What::Menu(Menu::Stash(i.id)));
     s.take = Some(i.id);
     // Light over it would only dull the picture.
@@ -402,8 +435,8 @@ pub fn shot(ui: &mut Ui) {
     for (glyph, label, act) in [
         (g::DELETE, tr("Delete"), Act::StashDelete(i.id)),
         (keep.0, keep.1, Act::StashPin(i.id)),
-        (g::FOLDER, tr("Show in folder"), Act::Reveal(p.into())),
-        (g::EDIT, tr("Draw on it"), Act::Edit(p.into())),
+        (g::SAVE, tr("Save in Pictures"), Act::StashSave(i.id)),
+        (g::EDIT, tr("Draw on it"), Act::Touch(i.id)),
     ] {
         ui.icon_button(foot.cut_right(36.0).center(32.0, 32.0), glyph, label, act);
     }

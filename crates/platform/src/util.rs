@@ -285,6 +285,13 @@ pub fn reveal(path: &str) {
     run("explorer.exe", &format!("/select,\"{path}\""), false);
 }
 
+/// Everything in it, on all disks, is gone for good.
+pub fn empty_bin() {
+    unsafe {
+        let _ = SHEmptyRecycleBinW(None, None, SHERB_NOCONFIRMATION);
+    }
+}
+
 /// Bring a window to the front and give it the keyboard.
 pub fn foreground(w: HWND) {
     unsafe {

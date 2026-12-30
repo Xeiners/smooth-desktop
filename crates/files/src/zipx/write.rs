@@ -92,6 +92,50 @@ impl<W: Write> Writer<W> {
         Ok(())
     }
 
+    /// A file that would not get smaller, as it is. What it sums up to and its size are known already.
+    pub fn add_stored(&mut self, name: String, path: &Path, crc: u32, size: u64, mut done: impl FnMut(u64) -> bool) -> io::Result<()> {
+        let time = dos_time(path);
+        let offset = self.pos;
+        let big = size >= U32_MAX;
+        let mut h = vec![];
+        if big {
+            le32(&mut h, 0x0403_4b50);
+            le16(&mut h, 45);
+            le16(&mut h, 0x0800); // utf-8 names
+            le16(&mut h, 0);
+            le16(&mut h, time.0);
+            le16(&mut h, time.1);
+            le32(&mut h, crc);
+            le32(&mut h, U32_MAX as u32);
+            le32(&mut h, U32_MAX as u32);
+            le16(&mut h, name.len() as u16);
+            le16(&mut h, 20);
+            h.extend_from_slice(name.as_bytes());
+            le16(&mut h, 1);
+            le16(&mut h, 16);
+            le64(&mut h, size);
+            le64(&mut h, size);
+        } else {
+            local_header(&mut h, &name, time, 0, crc, size as u32, size as u32, false);
+        }
+        self.put(&h)?;
+        let (mut f, mut left, mut b) = (fs::File::open(path)?, size, vec![0; 1 << 18]);
+        while left > 0 {
+            let most = b.len().min(left as usize);
+            let n = f.read(&mut b[..most])?;
+            if n == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            self.put(&b[..n])?;
+            left -= n as u64;
+            if !done(n as u64) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+            }
+        }
+        self.cd.push(Cd { name, time, method: 0, crc, csize: size, usize: size, offset, dir: false, stream: false });
+        Ok(())
+    }
+
     /// A big file streamed from disk (sizes are unknown up front: ZIP64 data descriptor). A reader thread keeps the next chunk
     /// coming while this one is compressed. `done` is told the bytes read in each step; false stops with an Interrupted error.
     pub fn add_stream(&mut self, name: String, path: &Path, mut done: impl FnMut(u64) -> bool) -> io::Result<()> {

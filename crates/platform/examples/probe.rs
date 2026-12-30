@@ -53,7 +53,7 @@ fn main() {
                 }
             }
             "audio" => {
-                let tx = audio::start(show("sound"));
+                let tx = audio::start(Default::default(), false, show("sound"));
                 let _ = tx.send(audio::Cmd::Watch(true));
                 audio::listen(String::new(), show("levels"));
                 wait(700);
@@ -90,6 +90,7 @@ fn main() {
                 "{}",
                 match clipboard::read(0) {
                     Some(clipboard::Clip::Text(t)) => format!("text, {} characters", t.chars().count()),
+                    Some(clipboard::Clip::Rich(t, looks)) => format!("text, {} characters, looks of {} bytes", t.chars().count(), looks.len()),
                     Some(clipboard::Clip::Files(f)) => format!("{} files", f.len()),
                     Some(clipboard::Clip::Image(p)) => format!("{p:?}"),
                     Some(clipboard::Clip::Png(b)) => format!("PNG, {} bytes", b.len()),

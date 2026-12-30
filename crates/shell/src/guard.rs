@@ -44,7 +44,11 @@ pub fn watch(pid: u32) {
     // The next copy may be there already. It looks after the taskbar itself.
     if !running() {
         crate::parts::give_folders();
+        crate::banner::give();
+        smooth_platform::boost::give_back_now();
         taskbar::restore();
+        // Last, as it waits for Explorer. Until then a swipe presses keys that Windows knows too.
+        smooth_platform::swipe::give_back_now();
     }
     let second = Duration::from_secs(1);
     std::thread::sleep(second * 2);

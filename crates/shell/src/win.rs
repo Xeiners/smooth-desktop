@@ -64,8 +64,10 @@ pub enum Ev {
     Call(Call),
     /// A key the helper heard over a program that runs as administrator.
     Above(smooth_platform::keys::Key),
-    /// Files or text dragged over a window; `None` when it leaves.
-    Drag(isize, Option<(i32, i32)>),
+    /// This is being dragged here from another program.
+    Guest(crate::take::Load),
+    /// Files or text dragged over a window; `None` when it leaves. `true`: files.
+    Drag(isize, Option<(i32, i32)>, bool),
     Drop(isize, Vec<String>, Option<String>),
     /// A screen reader or another tool wants something from the place with this number.
     Ask(isize, usize, crate::uia::Ask),
@@ -80,6 +82,9 @@ pub enum Call {
 thread_local! {
     static QUEUE: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
     static TEXT_CURSOR: Cell<bool> = const { Cell::new(false) };
+    static CROSS: Cell<bool> = const { Cell::new(false) };
+    static TWICE: Cell<bool> = const { Cell::new(false) };
+    static PULL: Cell<Option<PCWSTR>> = const { Cell::new(None) };
     static HIGH: Cell<u16> = const { Cell::new(0) };
     static CALLED: Cell<bool> = const { Cell::new(false) };
     static WATCHED: Cell<isize> = const { Cell::new(0) };
@@ -92,7 +97,8 @@ pub const STRIP: u32 = WM_APP + 2;
 
 pub fn push(e: Ev) {
     QUEUE.with_borrow_mut(|q| {
-        if let (Ev::Move(a, ..), Some(Ev::Move(b, ..))) = (&e, q.back()) {
+        // Only where the pointer is now matters.
+        if let (Ev::Move(a, ..), Some(Ev::Move(b, ..))) | (Ev::Drag(a, Some(_), _), Some(Ev::Drag(b, Some(_), _))) = (&e, q.back()) {
             if a == b {
                 q.pop_back();
             }
@@ -114,14 +120,45 @@ pub fn next() -> Option<Ev> {
     }
     e
 }
+/// The pointer as it has to look where it is.
+fn set_cursor() {
+    unsafe {
+        let usual = match (TEXT_CURSOR.get(), CROSS.get()) {
+            (true, _) => IDC_IBEAM,
+            (_, true) => IDC_CROSS,
+            _ => IDC_ARROW,
+        };
+        if let Ok(c) = LoadCursorW(None, PULL.get().unwrap_or(usual)) {
+            SetCursor(Some(c));
+        }
+    }
+}
 /// The pointer over text: a text cursor.
 pub fn text_cursor(on: bool) {
     if TEXT_CURSOR.replace(on) != on {
-        unsafe {
-            if let Ok(c) = LoadCursorW(None, if on { IDC_IBEAM } else { IDC_ARROW }) {
-                SetCursor(Some(c));
-            }
-        }
+        set_cursor();
+    }
+}
+/// The pointer over something to draw on.
+pub fn cross_cursor(on: bool) {
+    if CROSS.replace(on) != on {
+        set_cursor();
+    }
+}
+/// Whether the last click was the second of a double click.
+pub fn twice() -> bool {
+    TWICE.get()
+}
+/// The pointer over an edge that can be pulled: across, along, or both. `rises`: the corner goes up to the right.
+pub fn pull_cursor(pull: Option<(bool, bool)>, rises: bool) {
+    let c = pull.map(|p| match p {
+        (true, true) if rises => IDC_SIZENESW,
+        (true, true) => IDC_SIZENWSE,
+        (true, false) => IDC_SIZEWE,
+        _ => IDC_SIZENS,
+    });
+    if PULL.replace(c) != c {
+        set_cursor();
     }
 }
 
@@ -173,6 +210,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 let (sx, sy) = screen(x, y);
+                TWICE.set(m == WM_LBUTTONDBLCLK);
                 push(Ev::Press(me, Button::Left, sx, sy));
             }
             WM_RBUTTONDOWN => {
@@ -200,9 +238,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 push(Ev::Wheel(me, (w.0 >> 16) as i16 as i32, x, y));
             }
             WM_SETCURSOR => {
-                if let Ok(c) = LoadCursorW(None, if TEXT_CURSOR.get() { IDC_IBEAM } else { IDC_ARROW }) {
-                    SetCursor(Some(c));
-                }
+                set_cursor();
                 return LRESULT(1);
             }
             WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
@@ -283,7 +319,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 push(Ev::Ending);
                 return LRESULT(1);
             }
-            WM_ENDSESSION if w.0 != 0 => smooth_platform::taskbar::give_back(std::time::Duration::from_secs(2)),
+            WM_ENDSESSION if w.0 != 0 => {
+                smooth_platform::audio::end(std::time::Duration::from_secs(1));
+                smooth_platform::taskbar::give_back(std::time::Duration::from_secs(2));
+            }
             WM_GETOBJECT => {
                 if let Some(r) = crate::uia::answer(h, w, l) {
                     return r;
@@ -362,8 +401,8 @@ pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize)> {
             let on = BOOL(1);
             use windows::Win32::Graphics::Dwm::*;
             let _ = DwmSetWindowAttribute(h, DWMWA_USE_HOSTBACKDROPBRUSH, &on as *const _ as _, 4);
-            // Neither shows up in Win+Tab, and "show desktop" leaves them alone.
-            let _ = DwmSetWindowAttribute(h, DWMWA_EXCLUDED_FROM_PEEK, &on as *const _ as _, 4);
+            // Not `DWMWA_EXCLUDED_FROM_PEEK`: when a swipe on the touchpad changes the desktop, Windows slides pictures of both of them
+            // over everything, and with it the bar would be missing there until they stand still.
         }
         Ok((id(show), id(input)))
     }

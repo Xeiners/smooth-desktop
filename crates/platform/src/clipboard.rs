@@ -11,6 +11,8 @@ use windows::Win32::UI::Shell::*;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Clip {
     Text(String),
+    /// Text, and the same as a page of the web has it: in bold, with its links and tables.
+    Rich(String, Vec<u8>),
     Files(Vec<String>),
     Image(Pixels),
     /// A picture as a PNG file has it, with whatever is transparent in it.
@@ -60,6 +62,11 @@ const LONGEST: usize = 200_000;
 const MOST_FILES: u32 = 2_000;
 /// The name under which programs leave a picture as a PNG file.
 const PNG: PCWSTR = w!("PNG");
+/// And the one for text with its looks. Windows keeps the same in its own list.
+const HTML: PCWSTR = w!("HTML Format");
+/// Looks are kept for texts up to the first length, and only if they take no more than the second.
+const LONGEST_RICH: usize = 50_000;
+const MOST_LOOKS: usize = 1 << 20;
 
 /// Text in a block of memory that another program filled, with or without a zero at its end.
 /// # Safety
@@ -84,12 +91,18 @@ unsafe fn copy(g: HGLOBAL) -> Option<Vec<u8>> {
     }
 }
 
+/// Whether there are words to paste. Costs nothing, however big the rest is.
+pub fn has_text() -> bool {
+    unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32) }.is_ok()
+}
 pub fn read(owner: isize) -> Option<Clip> {
-    read_changed(owner, &mut 0)
+    let _open = Open::new(owner)?;
+    read_open()
 }
 
 /// Several notifications may refer to the same clipboard contents. Check while
 /// open, before copying or decoding a potentially large bitmap. Zero is unknown.
+/// Only here a text brings its looks along.
 pub fn read_changed(owner: isize, last: &mut u32) -> Option<Clip> {
     unsafe {
         let _open = Open::new(owner)?;
@@ -97,12 +110,33 @@ pub fn read_changed(owner: isize, last: &mut u32) -> Option<Clip> {
         if sequence != 0 && sequence == *last {
             return None;
         }
-        let clip = read_open()?;
+        let clip = match read_open()? {
+            Clip::Text(t) if t.len() <= LONGEST_RICH => match looks() {
+                Some(l) => Clip::Rich(t, l),
+                None => Clip::Text(t),
+            },
+            other => other,
+        };
         *last = GetClipboardSequenceNumber();
         Some(clip)
     }
 }
 
+/// Asked for its size before anything is copied.
+fn looks() -> Option<Vec<u8>> {
+    unsafe {
+        let html = RegisterClipboardFormatW(HTML);
+        IsClipboardFormatAvailable(html).ok()?;
+        let g = HGLOBAL(GetClipboardData(html).ok()?.0);
+        if GlobalSize(g) > MOST_LOOKS {
+            return None;
+        }
+        let mut b = copy(g)?;
+        // A block of memory is often longer than what is in it.
+        b.truncate(b.iter().position(|c| *c == 0).unwrap_or(b.len()));
+        b.starts_with(b"Version:").then_some(b)
+    }
+}
 fn read_open() -> Option<Clip> {
     unsafe {
         let has = |f: u32| IsClipboardFormatAvailable(f).is_ok();
@@ -216,8 +250,14 @@ pub fn write(owner: isize, c: &Clip) -> bool {
     unsafe {
         let Some(_open) = Open::new(owner) else { return false };
         let _ = EmptyClipboard();
+        let words = |t: &str| put(CF_UNICODETEXT.0 as u32, &t.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<_>>());
         match c {
-            Clip::Text(t) => put(CF_UNICODETEXT.0 as u32, &t.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<_>>()),
+            Clip::Text(t) => words(t),
+            Clip::Rich(t, looks) => {
+                // First what says the most: some programs take the first that they know.
+                put(RegisterClipboardFormatW(HTML), &looks.iter().copied().chain([0]).collect::<Vec<_>>());
+                words(t)
+            }
             Clip::Files(f) => {
                 // DROPFILES: offset 20, unicode names, a double zero at the end.
                 let mut b = vec![0u8; 20];

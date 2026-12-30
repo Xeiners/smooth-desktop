@@ -123,21 +123,38 @@ pub struct Held {
     /// Its origin is the pointer.
     pub root: ContainerVisual,
     body: ContainerVisual,
+    of: Rc<Bitmap>,
 }
 impl Held {
     /// `grip` is the place in the picture the pointer has it by.
-    pub fn new(gfx: &Rc<Gfx>, b: &Bitmap, (w, h): (f32, f32), grip: (f32, f32), k: f32, spring: Option<Spring>) -> Result<Held> {
+    pub fn new(gfx: &Rc<Gfx>, b: &Rc<Bitmap>, size: (f32, f32), grip: (f32, f32), k: f32, spring: Option<Spring>) -> Result<Held> {
+        let body = Held::body(gfx, b, size, grip, k)?;
+        let root = gfx.compositor.CreateContainerVisual()?;
+        if spring.is_some() {
+            scale(&root, Some(1.18), 1.0, spring, Duration::ZERO)?;
+        }
+        root.Children()?.InsertAtTop(&body)?;
+        Ok(Held { root, body, of: b.clone() })
+    }
+    fn body(gfx: &Rc<Gfx>, b: &Bitmap, (w, h): (f32, f32), grip: (f32, f32), k: f32) -> Result<ContainerVisual> {
         let body = afloat(gfx, w, h, k, |p| p.image(b, p.area(), 0.0, 1.0))?;
         body.SetCenterPoint(Vector3 { X: grip.0, Y: grip.1, Z: 0.0 })?;
         body.SetOffset(Vector3 { X: -grip.0, Y: -grip.1, Z: 0.0 })?;
         // The place below it can still be made out.
         body.SetOpacity(0.92)?;
-        if spring.is_some() {
-            scale(&body, Some(1.18), 1.0, spring, Duration::ZERO)?;
+        Ok(body)
+    }
+    /// More is known about it now. It takes the place of what was there at once.
+    pub fn look(&mut self, gfx: &Rc<Gfx>, b: &Rc<Bitmap>, size: (f32, f32), grip: (f32, f32), k: f32) -> Result<()> {
+        if Rc::ptr_eq(&self.of, b) {
+            return Ok(());
         }
-        let root = gfx.compositor.CreateContainerVisual()?;
-        root.Children()?.InsertAtTop(&body)?;
-        Ok(Held { root, body })
+        let body = Held::body(gfx, b, size, grip, k)?;
+        let kids = self.root.Children()?;
+        kids.InsertAtTop(&body)?;
+        kids.Remove(&std::mem::replace(&mut self.body, body))?;
+        self.of = b.clone();
+        Ok(())
     }
     pub fn at(&self, x: f32, y: f32) -> Result<()> {
         self.root.SetOffset(Vector3 { X: x, Y: y, Z: 0.0 })

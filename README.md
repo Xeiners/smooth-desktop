@@ -61,16 +61,27 @@ most of the work went into what you feel rather than what you can list:
 reorder them. Icons grow under the pointer, windows show live previews that can be dragged to where the window should go, a program that wants you turns amber.
 It appears on every screen, at the bottom or at the top, and can hide by itself.
 
-**The pill** in the middle shows what matters now: the music with a live sound wave, a running timer, the next event, a notification, a volume change, a
-microphone or camera in use, a login code to copy. Click it and it becomes the home panel: a player, timer and focus mode, the last things you copied, files you
-dropped there, to-dos, notifications and a calendar. “Dentist at 3 pm tomorrow” is enough to add an event.
+**The pill** in the middle shows what matters now: the music with a live sound wave, a running timer, the next event, a notification, a volume change,
+headphones that connect and their battery, a microphone or camera in use, a login code to copy. Click it and the home panel comes out of it, and another click puts that away: a player, timer
+and focus mode, the last things you copied, files you dropped there, to-dos, notifications and a calendar. “Dentist at 3 pm tomorrow” is enough to add an event.
 
-**Start and search** open with the Windows key: apps, Steam games, settings, files, sums, a few words with a meaning of their own (`timer 10`, `yt lo-fi`,
-`gh rust`), and the web.
+**The Drop Zone** opens when files are dragged onto the pill, and light follows them to where they will go. Let go of them on one place for an encrypted link that anyone can open for a while, on another for your
+phone, and next to the bar to keep them at hand. A QR code brings a phone on the same Wi-Fi in: messages, links, pictures and files go both ways, without an app and
+without the internet.
+
+**Lyrics**, if you like: the line being sung and the next one, in the pill or in a small island of their own that you put where you want it. It leaves when the music
+pauses, and stays away from games and full-screen videos. Settings → Music and sound, also for how large and how wide they are. All the words stand beside the open
+home panel: click a line to go there in the song. In the player, one button switches the lyrics on and off, and the one next to it shows or hides all the words.
+
+**Start** opens with the Windows key and comes out of its button: pinned apps right above the pointer, recent files, and every app. The line of the search floats over it, and
+what you type is found right below: apps, Steam games, settings, files, sums, a few words with a meaning of their own (`timer 10`, `yt lo-fi`,
+`gh rust`), and the web. `code` lists the latest projects of VS Code. What you choose often comes first, and a right click does the rest.
 
 ![Quick search over the wallpaper](docs/images/search.webp)
 
-**Quick search** opens with <kbd>Alt</kbd>+<kbd>Space</kbd> in any program: one line, the best answer on top, and the rest sorted into apps, commands, files and the web.
+**Quick search** is the same line without Start. It opens with <kbd>Alt</kbd>+<kbd>Space</kbd> in any program and comes out of the pill like a drop. The best answer is next to it, and the rest stacks up behind.
+Pull its edges to make it larger or smaller.
+<kbd>Ctrl</kbd>+<kbd>Enter</kbd> shows a result in its folder, <kbd>Shift</kbd>+<kbd>Enter</kbd> runs it as administrator, <kbd>Ctrl</kbd>+<kbd>C</kbd> copies its path.
 
 **The explorer** opens with <kbd>Win</kbd>+<kbd>E</kbd> and wherever a folder is opened. It has tabs, a tidy side pane, thumbnails, folder sizes, search, renaming of many
 files at once, and undo. <kbd>Space</kbd> shows a look into the selected file: pictures, Photoshop files, and music and videos that play. ZIP archives open
@@ -80,10 +91,12 @@ like folders and are packed and unpacked without another program. The same menu,
 history, startup, users, services, and rules that a program keeps after a restart.
 
 **What you copied** opens with <kbd>Win</kbd>+<kbd>V</kbd>: texts, links, colours, files and pictures. Type to search, and <kbd>Enter</kbd> puts it right where you were typing.
-**A screenshot** flies into the pill and waits there for a few seconds. Drag it straight into a chat or a folder.
+Draw on a picture, crop or turn it, or correct a text right there before you paste it. Formatted text keeps its looks, or comes as plain words with <kbd>Shift</kbd>+<kbd>Enter</kbd>.
+**A screenshot** flies to the right end of the bar and waits there for a few seconds. Drag it straight into a chat or a folder. Windows shows no banner of its own for it meanwhile.
 
-**Alt+Tab** shows live windows: type to filter, press a number to jump, <kbd>Delete</kbd> to close. **Quick settings** hold Wi-Fi, Bluetooth, sound output, a volume for every app,
-brightness (external monitors too), power mode, a colour picker and the icons other programs keep in the notification area.
+**Alt+Tab** shows live windows: type to filter, press a number to jump, <kbd>Delete</kbd> to close. **Quick settings** hold Wi-Fi, Bluetooth, sound output, a volume for every app
+that goes up to 300 % if you like, brightness (external monitors too), power mode, a colour picker and the icons other programs keep in the notification area. The pencil lets you choose the tiles,
+their size, and the order of everything in there: mobile hotspot, airplane mode, night light, live captions, nearby sharing, cast, project and VPN are there too.
 
 ![Light theme: weather, home panel and Start](docs/images/light.webp)
 
@@ -96,7 +109,10 @@ show no animations. **16 languages:** English, Čeština, Deutsch, Español, Fra
 | Keys | |
 |---|---|
 | <kbd>Win</kbd> or <kbd>Ctrl</kbd>+<kbd>Esc</kbd> | Start and search |
-| <kbd>Alt</kbd>+<kbd>Space</kbd> | quick search |
+| <kbd>Alt</kbd>+<kbd>Space</kbd> | quick search; other keys can be chosen under *Settings → Shortcuts* |
+| <kbd>Ctrl</kbd>+<kbd>Enter</kbd>, <kbd>Shift</kbd>+<kbd>Enter</kbd>, <kbd>Ctrl</kbd>+<kbd>C</kbd> on a result | show it in its folder, run it as administrator, copy its path |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> | pick a colour from the screen; other keys can be chosen in the same place |
+| <kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>←</kbd> <kbd>→</kbd> or a swipe on the touchpad | the next desktop, while the bar stays where it is |
 | <kbd>Win</kbd>+<kbd>E</kbd> | explorer |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> | task manager |
 | <kbd>Win</kbd>+<kbd>1</kbd>…<kbd>9</kbd> | that app on the bar; with <kbd>Shift</kbd> a new window |
@@ -104,9 +120,9 @@ show no animations. **16 languages:** English, Čeština, Deutsch, Español, Fra
 | <kbd>Win</kbd>+<kbd>N</kbd> | notifications in the home panel |
 | <kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>V</kbd> | volume of each app, and where the sound goes |
 | <kbd>Win</kbd>+<kbd>B</kbd> | the notification-area icons, with the arrows |
-| <kbd>Win</kbd>+<kbd>V</kbd> | what you copied; <kbd>Ctrl</kbd>+<kbd>Enter</kbd> copies it without pasting, <kbd>Ctrl</kbd>+<kbd>P</kbd> keeps it |
+| <kbd>Win</kbd>+<kbd>V</kbd> | what you copied; <kbd>Ctrl</kbd>+<kbd>Enter</kbd> copies it without pasting, <kbd>Shift</kbd>+<kbd>Enter</kbd> pastes only the words, <kbd>Ctrl</kbd>+<kbd>E</kbd> changes it first, <kbd>Ctrl</kbd>+<kbd>P</kbd> keeps it |
 | <kbd>Alt</kbd>+<kbd>Tab</kbd> | windows |
-| middle click on an app | a new window, or close it: *Settings → Bar → Apps* |
+| middle click on an app | a new window, or close it: *Settings → What is on the bar* |
 | drag a window's preview | move the window there, also to another screen; <kbd>Esc</kbd> puts it back |
 | <kbd>Shift</kbd>+right click on a tray icon | pin it, unpin it or end its program |
 
@@ -141,7 +157,8 @@ Needs Windows 11 on x64.
 3. it takes over once you have not touched the computer for two minutes, and no game, film, open panel or timer is running. No question, no window;
 4. the old version watches the first seconds of the new one. If it does not come up, the old one takes its place again and that release is not tried a second time.
 
-Switch it off and nothing is looked for. *Check now* and *Install now* in the same place do it by hand.
+Switch it off and nothing is looked for. *Check now* and *Install now* in the same place do it by hand. A copy you have built yourself is only
+replaced by hand.
 
 ## Quit, and it is gone
 
@@ -183,15 +200,21 @@ No telemetry and no account. It talks to the network only for this:
 |---|---|
 | Auto-update | asks GitHub for the latest release. Nothing about you is sent. Can be switched off |
 | Weather | what you type to find your town, then its coordinates, to [Open-Meteo](https://open-meteo.com), once you switch it on |
+| Lyrics | the title, artist, album and length of the song that plays, to [LRCLIB](https://lrclib.net), once you switch them on |
+| Encrypted links | the files you drop on “Encrypted link”, encrypted here first, to [Send](https://send.vis.ee). The key is only in the link |
 | GitHub activity | your public contributions page, once you enter a user name |
 | Calendars | the `.ics` addresses you add |
+
+A phone is let in only while Wi-Fi sharing is open, only from your own network, and only with the QR code or the four digits below it. What passes between the two stays in
+that network, but is not encrypted there, as with any page that has no certificate: do not open it on a network you do not trust.
 
 Login codes are found by looking at notifications on your computer, stay there, and are never written to the disk unless you pin one. The clipboard list is a folder on your
 computer and nothing else. It can be switched off, and leaves out what password managers mark as private.
 
 ## Known limits
 
-- Virtual desktops and Win+Tab stay with Windows.
+- Virtual desktops and Win+Tab stay with Windows. With <kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>←</kbd> <kbd>→</kbd> or a swipe on the touchpad the bar stays in its
+  place while they slide by, but they do not follow the fingers.
 - While a program that runs as administrator is in front, Windows keeps its keys from normal programs. `smooth-desktop --keys-install` sets up a small helper with
   administrator rights that passes them on; `--keys-remove` takes it away. It is not updated by itself.
 - Archives other than ZIP open in the program you have for them.
@@ -225,6 +248,6 @@ Free software under the [GNU GPL, version 3](LICENSE). Smooth Desktop is a chang
 Apache-2.0 ([licenses/winrust](licenses/winrust)), and are changed as well. Thank you both. Problems with this version belong
 [here](https://github.com/laroping/smooth-desktop/issues), not there.
 
-`motion`, `shapes` and `compose` can be used in anything, under MIT or Apache 2.0. Weather data by [Open-Meteo](https://open-meteo.com), CC BY 4.0.
+`motion`, `shapes` and `compose` can be used in anything, under MIT or Apache 2.0. Weather data by [Open-Meteo](https://open-meteo.com), CC BY 4.0. Lyrics by [LRCLIB](https://lrclib.net).
 
 An independent project, not affiliated with or endorsed by Microsoft. Windows is a trademark of Microsoft.

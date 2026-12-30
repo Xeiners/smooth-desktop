@@ -110,7 +110,7 @@ pub(crate) unsafe fn leave() -> ! {
     TerminateProcess(GetCurrentProcess(), 0);
     std::process::abort()
 }
-unsafe fn shown() -> bool {
+pub(crate) unsafe fn shown() -> bool {
     unsafe extern "system" fn each(h: HWND, found: LPARAM) -> i32 {
         let mut pid = 0;
         GetWindowThreadProcessId(h, &mut pid);

@@ -1,6 +1,11 @@
 //! The controls. A view is a function that draws itself and says what can be clicked;
 //! anything that has to move is declared here and carried out by the compositor.
 use crate::state::*;
+use smooth_compose::headset::{Gauge, Pair};
+use smooth_compose::parts::Said;
+use smooth_compose::light::Lights;
+use smooth_compose::deck::Cards;
+use smooth_compose::easel::Canvas;
 use smooth_compose::{Align, Bitmap, Painter, TextStyle};
 use smooth_core::color::{Color, Palette};
 use smooth_core::{rect, Rect};
@@ -76,6 +81,8 @@ pub mod g {
     pub const SPEED: char = '\u{EC4A}';
     pub const CODE: char = '\u{E943}';
     pub const HOME: char = '\u{E80F}';
+    pub const ENTER: char = '\u{E751}';
+    pub const UNDO: char = '\u{E7A7}';
     pub const HIDE: char = '\u{ED1A}';
     pub const WINDOW: char = '\u{E8A7}';
     pub const FOCUS: char = '\u{F272}';
@@ -87,14 +94,41 @@ pub mod g {
     pub const PICKER: char = '\u{EF3C}';
     pub const ACCESS: char = '\u{E776}';
     pub const EDIT: char = '\u{E70F}';
+    pub const CROP: char = '\u{E7A8}';
+    pub const TURN: char = '\u{E7AD}';
+    pub const MIRROR: char = '\u{E8AB}';
+    pub const REDO: char = '\u{E7A6}';
+    pub const SAVE: char = '\u{E74E}';
     pub const KEY: char = '\u{E8D7}';
     pub const STOP: char = '\u{E71A}';
+    pub const REMOVE: char = '\u{E738}';
+    pub const HOTSPOT: char = '\u{E704}';
+    pub const AIRPLANE: char = '\u{E709}';
+    pub const CAPTIONS: char = '\u{E7F0}';
+    pub const NEARBY: char = '\u{F3E2}';
+    pub const SHARE: char = '\u{E72D}';
+    pub const PHONE: char = '\u{E8EA}';
+    pub const UPLOAD: char = '\u{E898}';
+    pub const ATTACH: char = '\u{E723}';
+    pub const SEND: char = '\u{E724}';
+    pub const QR: char = '\u{ED14}';
+    pub const PROJECT: char = '\u{EBC6}';
+    pub const VERSE: char = '\u{E90A}';
+    pub const BESIDE: char = '\u{E90D}';
+    pub const VPN: char = '\u{E705}';
+    pub const DOCK: char = '\u{E90E}';
+    pub const NOTE: char = '\u{E8D6}';
+    pub const TASKS: char = '\u{E7C4}';
+    pub const GROW: char = '\u{E740}';
+    pub const SHRINK: char = '\u{E73F}';
     pub const BATTERY: [char; 11] = ['\u{E850}', '\u{E851}', '\u{E852}', '\u{E853}', '\u{E854}', '\u{E855}', '\u{E856}', '\u{E857}', '\u{E858}', '\u{E859}', '\u{E83F}'];
     pub const CHARGING: [char; 11] = ['\u{E85A}', '\u{E85B}', '\u{E85C}', '\u{E85D}', '\u{E85E}', '\u{E85F}', '\u{E860}', '\u{E861}', '\u{E862}', '\u{E83E}', '\u{EA93}'];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
+    /// Says something, and that is all.
+    Text,
     Button,
     Toggle(bool),
     Radio(bool),
@@ -144,6 +178,16 @@ pub enum Drawn {
     Dot(Color),
     /// The mark of Start.
     Mark,
+    /// A tile of the quick settings, where they are put in order.
+    Tile(crate::views::tiles::Chip),
+    /// The name of a part of them, by which it is dragged.
+    Strip(crate::views::tiles::Strip),
+}
+impl Drawn {
+    /// Wide things give way by a smaller part, and turn and grow around their middle.
+    pub fn wide(&self) -> bool {
+        matches!(self, Drawn::Tile(_) | Drawn::Strip(_))
+    }
 }
 impl PartialEq for Drawn {
     fn eq(&self, o: &Self) -> bool {
@@ -152,9 +196,23 @@ impl PartialEq for Drawn {
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
             (Drawn::Mark, Drawn::Mark) => true,
+            (Drawn::Tile(a), Drawn::Tile(b)) => a == b,
+            (Drawn::Strip(a), Drawn::Strip(b)) => a == b,
             _ => false,
         }
     }
+}
+
+/// A switch. Its knob slides, so it is not part of the picture.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Switched {
+    /// Keeps its identity between redraws.
+    pub key: String,
+    /// The track.
+    pub r: Rect,
+    pub on: bool,
+    /// Which of the spots it belongs to.
+    pub spot: usize,
 }
 
 /// Everything a view declares besides what it paints.
@@ -163,14 +221,29 @@ pub struct Out {
     pub spots: Vec<Spot>,
     /// Where the scrolled part goes and how tall it is.
     pub body: Option<(Rect, f32)>,
+    /// That part begins at its lower end.
+    pub from_end: bool,
     pub caret: Option<Rect>,
     /// The selection frame; it glides between places.
     pub ring: Option<(Rect, f32)>,
+    /// What lies behind the chosen line of the scrolled part; it glides too.
+    pub mark: Option<(Rect, f32)>,
     pub sprites: Vec<Sprite>,
+    pub switches: Vec<Switched>,
     pub wave: Option<(Rect, Color)>,
+    /// Headphones, and how full they are.
+    pub headset: Option<(Pair, Option<Gauge>)>,
     pub thumbs: Vec<(isize, Rect)>,
+    /// The cards of what plays. They paint themselves, and lie on all that is painted here.
+    pub deck: Option<Cards>,
+    /// A picture that is being drawn on. It paints itself too.
+    pub easel: Option<Canvas>,
+    /// The places for what is dragged, and the light on them, below all that is painted.
+    pub light: Option<Lights>,
     /// Text too long for its place: it scrolls by.
     pub marquee: Option<(Rect, String, TextStyle)>,
+    /// Two lines of a song: where each goes, how it is written, what they say.
+    pub verse: Option<([Rect; 2], [TextStyle; 2], Said)>,
     /// Text fields: where the text starts, how wide it is, its size.
     pub edits: Vec<(Field, Rect, f32)>,
 }
@@ -212,6 +285,22 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     pub fn center(&self, s: &str, r: Rect, size: f32, weight: u16, color: Color) {
         self.p.text(s, r, Self::style(size, weight, color, Align::Center));
+    }
+    /// How wide the names of keys are, as `Ctrl ↵`.
+    pub fn key_width(&self, keys: &str, size: f32) -> f32 {
+        let word = |s: &str| self.p.measure(s, size, 600).ceil();
+        match keys.strip_suffix('↵') {
+            Some("") => size + 1.0,
+            Some(before) => word(before.trim_end()) + 4.0 + size + 1.0,
+            None => word(keys),
+        }
+    }
+    /// The names of keys, in the middle of what is drawn around them. Enter is a picture: the sign for it in a text is tiny.
+    pub fn key(&self, keys: &str, r: Rect, size: f32) {
+        let Some(before) = keys.strip_suffix('↵') else { return self.center(keys, r, size, 600, self.c.dim) };
+        let mut q = r.center(self.key_width(keys, size), r.h);
+        self.p.icon_mid(g::ENTER, q.cut_right(size + 1.0), size + 1.0, self.c.dim);
+        self.text(before.trim_end(), q, size, 600, self.c.dim);
     }
     pub fn right(&self, s: &str, r: Rect, size: f32, weight: u16, color: Color) {
         self.p.text(s, r, Self::style(size, weight, color, Align::Right));
@@ -281,14 +370,11 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     /// The whole row is interactive. Padding positions only the switch itself.
     pub fn toggle(&mut self, r: Rect, pad: f32, radius: f32, on: bool, label: &str, act: Act) {
-        self.draw_toggle(r, pad, on);
         self.spot(r, label, radius, act).role = Role::Toggle(on);
-    }
-    fn draw_toggle(&self, r: Rect, pad: f32, on: bool) {
-        let t = rect(r.right() - pad - 42.0, r.cy() - 12.0, 42.0, 24.0);
-        self.p.fill(t, 12.0, if on { self.c.accent } else { self.c.track });
-        let x = if on { t.right() - 12.0 } else { t.x + 12.0 };
-        self.p.circle(x, t.cy(), 8.5, if on { self.c.on_accent } else { self.c.dim });
+        let same = self.out.switches.iter().filter(|s| s.key.split('\n').next() == Some(label)).count();
+        let key = if same == 0 { label.to_string() } else { format!("{label}\n{same}") };
+        let r = rect(r.right() - pad - 42.0, r.cy() - 12.0, 42.0, 24.0);
+        self.out.switches.push(Switched { key, r, on, spot: self.out.spots.len() - 1 });
     }
     /// A thick slider with an icon inside.
     pub fn slider(&mut self, r: Rect, value: f32, glyph: Option<char>, label: &str, slide: Slide) {
@@ -307,7 +393,19 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     pub fn segments(&mut self, r: Rect, items: &[(String, bool, Act)]) {
         self.p.fill(r, 12.0, self.c.well);
-        let cells = r.inset(3.0, 3.0).columns(items.len(), 3.0);
+        let mut all = r.inset(3.0, 3.0);
+        let mut cells = all.columns(items.len(), 3.0);
+        let words: Vec<f32> = items.iter().map(|i| self.p.measure(&i.0, 12.5, 600).ceil() + 9.0).collect();
+        // One that needs more room takes it from the others.
+        if words.iter().zip(&cells).any(|(w, c)| *w > c.w) {
+            let spare = (all.w - 3.0 * (items.len() - 1) as f32 - words.iter().sum::<f32>()) / items.len() as f32;
+            if spare > 0.0 {
+                for (cell, w) in cells.iter_mut().zip(&words) {
+                    *cell = all.cut_left(w + spare);
+                    all.cut_left(3.0);
+                }
+            }
+        }
         for ((label, on, act), cell) in items.iter().zip(cells) {
             if *on {
                 self.p.fill(cell, 9.5, self.c.raised);
@@ -380,10 +478,19 @@ impl<'a, 'p> Ui<'a, 'p> {
         }
         match i {
             IconRef::Glyph(gl) => self.p.icon(*gl, r, r.h * 0.56, self.c.text),
+            IconRef::Folder(f) => crate::folder::draw(self.p, r, f),
             IconRef::App(k) | IconRef::File(k) => match self.st.icon(k) {
                 Some(b) => self.p.image_fit(&b, r, 1.0),
                 None => letter(self.p, &self.c, &self.st.app_name(k), r),
             },
+        }
+    }
+    /// The cover of what is playing, or the player.
+    pub fn cover(&self, r: Rect) {
+        match (&self.st.cover, &self.st.track) {
+            (Some(k), _) => self.p.image(&k.art, r, 9.0, 1.0),
+            (None, Some(t)) => self.picture(&IconRef::App(t.app.clone()), r),
+            (None, None) => {}
         }
     }
     /// Who a notification is from: their picture with the app in the corner, or just the app.
@@ -414,11 +521,28 @@ pub fn letter(p: &Painter, c: &Palette, name: &str, r: Rect) {
     p.text(&l, r, Ui::style(r.h * 0.5, 600, c.dim, Align::Center));
 }
 
+/// The colours of a switch: its track and its knob.
+pub fn switch_colours(c: &Palette, on: bool) -> [Color; 2] {
+    if on {
+        [c.accent, c.on_accent]
+    } else {
+        [c.track, c.dim]
+    }
+}
+/// A switch at rest, for pictures.
+pub fn draw_switch(p: &Painter, c: &Palette, s: &Switched) {
+    let [track, knob] = switch_colours(c, s.on);
+    p.fill(s.r, s.r.h / 2.0, track);
+    p.circle(if s.on { s.r.right() - 12.0 } else { s.r.x + 12.0 }, s.r.cy(), 8.5, knob);
+}
+
 pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
     match d {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
         Drawn::Letter(n) => letter(p, c, n, r),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
+        Drawn::Tile(t) => crate::views::tiles::paint(p, c, t, r),
+        Drawn::Strip(s) => crate::views::tiles::paint_strip(p, c, s, r),
         // Four drops around a point.
         Drawn::Mark => {
             for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {

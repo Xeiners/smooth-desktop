@@ -1,16 +1,31 @@
 //! The pill's main panel: music, timer, things kept, the day.
-use super::bar::{greeting, music_color};
+use super::bar::greeting;
+use crate::cover::Cover;
 use crate::state::*;
 use crate::ui::*;
+use smooth_compose::deck::{Cards, Face, OUT};
 use smooth_compose::Align;
+use smooth_core::color::{rgb, Color, Palette};
+use smooth_core::config::Config;
 use smooth_core::date::{clock, countdown, minutes};
 use smooth_core::i18n::{capital, long_date, tr, weekday_short};
 use smooth_core::stash::StashKind;
 use smooth_core::{rect, Rect};
+use smooth_platform::media::{Cmd, Track};
 
-const W: f32 = 456.0;
+pub const W: f32 = 456.0;
 const PAD: f32 = 18.0;
 const LIST: f32 = 186.0;
+/// The lowest list: a field and a word about there being nothing.
+const LEAST: f32 = 120.0;
+const WEEK: f32 = 40.0;
+const EVENTS: usize = 4;
+const TABS: f32 = 36.0;
+const PLAYER: f32 = 132.0;
+/// How much of the players behind it can be seen.
+fn below(st: &State) -> f32 {
+    OUT[st.behind.len().min(OUT.len() - 1)]
+}
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
@@ -30,35 +45,60 @@ fn weeks(st: &State) -> usize {
     ((first.days() - start.days()) as usize + first.month_len() as usize).div_ceil(7)
 }
 fn agenda_height(st: &State) -> f32 {
-    let n = st.agenda(st.day).len();
-    if n == 0 {
-        40.0
-    } else {
-        n.min(4) as f32 * 40.0
+    st.agenda(st.day).len().clamp(1, EVENTS) as f32 * 40.0
+}
+/// What the parts that can do with less get in a panel this high.
+struct Room {
+    list: f32,
+    week: f32,
+    events: usize,
+}
+/// On a low screen the list gives first, then the weeks, then the agenda.
+fn room(st: &State, high: f32) -> Room {
+    let mut room = Room { list: LIST, week: WEEK, events: EVENTS };
+    let mut over = (tall(st) - high).max(0.0);
+    if tab(st).is_some() {
+        room.list -= over.min(LIST - LEAST);
+        over -= LIST - room.list;
     }
+    if st.cfg.home.calendar && over > 0.0 {
+        let n = weeks(st) as f32;
+        room.week -= (over / n).ceil().min(6.0);
+        over -= (WEEK - room.week) * n;
+        let events = st.agenda(st.day).len().clamp(1, EVENTS);
+        room.events = events - ((over.max(0.0) / 40.0).ceil() as usize).min(events - 1);
+    }
+    room
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
+    (W, tall(st).min(ctx.h - 24.0))
+}
+/// How tall it is on a screen with room for it.
+pub fn tall(st: &State) -> f32 {
     let h = &st.cfg.home;
     let mut y = PAD + 50.0 + 12.0;
     if h.media && st.track.is_some() {
-        y += 116.0 + 10.0;
+        y += PLAYER + below(st) + 10.0;
     }
     if h.timer {
         y += timer_height(st) + 10.0;
     }
     if tab(st).is_some() {
-        y += 36.0 + 10.0 + LIST + 10.0;
+        y += TABS + 10.0 + LIST + 10.0;
+    } else if st.cfg.drop.on {
+        y += TABS + 10.0;
     }
     if h.calendar {
-        y += 34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0 + PAD - 4.0;
+        y += 34.0 + 22.0 + weeks(st) as f32 * WEEK + 8.0 + agenda_height(st) + 8.0 + 40.0 + PAD - 4.0;
     }
-    (W, y.min(ctx.h - 24.0))
+    y
 }
 
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let h = &st.cfg.home;
+    let room = room(st, ui.p.area().h);
     let mut a = ui.p.area().inset(PAD, PAD);
     let mut head = a.cut_top(50.0);
     a.cut_top(12.0);
@@ -75,8 +115,8 @@ pub fn draw(ui: &mut Ui) {
     ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
     if h.media && st.track.is_some() {
-        media(ui, a.cut_top(116.0));
-        a.cut_top(10.0);
+        media(ui, a.cut_top(PLAYER));
+        a.cut_top(below(st) + 10.0);
     }
     if h.timer {
         timer(ui, a.cut_top(timer_height(st)));
@@ -94,9 +134,13 @@ pub fn draw(ui: &mut Ui) {
                 (if n > 0 { format!("{name}  {n}") } else { name.to_string() }, t == on, Act::Tab(t))
             })
             .collect();
-        ui.segments(a.cut_top(36.0), &items);
+        let mut row = a.cut_top(TABS);
+        if st.cfg.drop.on {
+            zone(ui, &mut row, &items);
+        }
+        ui.segments(row, &items);
         a.cut_top(10.0);
-        let mut list = a.cut_top(LIST);
+        let mut list = a.cut_top(room.list);
         a.cut_top(10.0);
         if on == Tab::Todo {
             ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
@@ -131,82 +175,163 @@ pub fn draw(ui: &mut Ui) {
         } else {
             ui.out.body = Some((list, rows as f32 * row_height(on)));
         }
+    } else if st.cfg.drop.on {
+        ui.button(a.cut_top(TABS), Some(g::SHARE), tr("Drop Zone"), Kind::Normal, Act::Open(What::Zone));
+        a.cut_top(10.0);
     }
     if h.calendar {
-        calendar(ui, a);
+        calendar(ui, a, &room);
     }
 }
 
+/// The way to the drop zone, at the end of the row with the tabs. Where these need all of the room, it is only its sign.
+fn zone(ui: &mut Ui, row: &mut Rect, tabs: &[(String, bool, Act)]) {
+    let name = tr("Drop Zone");
+    let full = (ui.p.measure(name, 13.0, 600) + 22.0 + 28.0).ceil();
+    let words: f32 = tabs.iter().map(|t| ui.p.measure(&t.0, 12.5, 600) + 18.0).sum();
+    let short = row.w - full - 8.0 < words + 6.0;
+    let r = row.cut_right(if short { 44.0 } else { full });
+    row.cut_right(8.0);
+    let b = ui.button(r, Some(g::SHARE), if short { "" } else { name }, Kind::Normal, Act::Open(What::Zone));
+    if short {
+        (b.label, b.tip) = (name.into(), Some(name.into()));
+    }
+}
+
+/// What plays, on a ground made of its own cover: the same picture out of focus. Without a cover, or if its colours are not
+/// wanted, this is a card like the others. Each player has one, and the next ones look out below the one in front.
 fn media(ui: &mut Ui, r: Rect) {
     let (st, c) = (ui.st, ui.c);
     let Some(t) = &st.track else { return };
-    let tint = music_color(st);
-    ui.p.fill_gradient(r, 18.0, &[(0.0, tint.alpha(0.26)), (1.0, tint.alpha(0.07))], true);
-    let mut a = r.inset(12.0, 12.0);
-    let cover = a.cut_left(92.0);
+    let several = !st.behind.is_empty();
+    let face = |t: &Track, cover: &Option<Cover>| {
+        let scene = cover.as_ref().filter(|_| st.cfg.look.album_colour).map(|k| (k.art.clone(), k.haze.clone()));
+        // Nothing may show through a card that lies on another one. It is as bright as if the glass were below it.
+        let ground = if several { c.tint.0.alpha(1.0).mix(Color::WHITE, if c.dark { 0.15 } else { c.card.a }) } else { c.card };
+        let rim = if scene.is_some() { Some(Color::WHITE.alpha(0.12)) } else { several.then_some(c.line) };
+        let dim = if scene.is_some() || c.dark { 0.1 } else { 0.05 };
+        Face { id: t.id, scene, plays: t.playing, ground, rim, dim }
+    };
+    let faces = std::iter::once(face(t, &st.cover)).chain(st.behind.iter().map(|b| face(&b.track, &b.cover))).collect();
+    ui.out.deck = Some(Cards { at: r, round: 18.0, art: cover(r.h), corner: 10.0, faces, dark: c.dark });
+    // The card is painted elsewhere; here it only says what can be clicked.
+    ui.p.clip(Rect::default());
+    player(ui, r);
+    ui.p.unclip();
+    ui.out.marquee = None;
+    if let Some(next) = st.behind.first() {
+        let label = format!("{}: {}", tr("Another player"), next.track.title);
+        let s = ui.spot(rect(r.x + 14.0, r.bottom() - 2.0, r.w - 28.0, below(st) + 8.0), &label, 0.0, Act::Another);
+        (s.glow, s.tip) = (None, Some(next.track.title.clone()));
+    }
+}
+/// Where the cover goes on a card that is so high.
+fn cover(high: f32) -> Rect {
+    rect(0.0, 0.0, high, high).inset(12.0, 12.0)
+}
+/// All that is written on the card in front. On the colours of a cover words and signs are white, in both themes.
+pub fn player(ui: &mut Ui, r: Rect) {
+    let st = ui.st;
+    let Some(t) = &st.track else { return };
+    let glass = ui.c;
+    let cover = cover(r.h).offset(r.x, r.y);
     match &st.cover {
-        Some(k) => ui.p.image(&k.1, cover, 13.0, 1.0),
+        Some(_) if st.cfg.look.album_colour => {
+            let white = |a| Color::WHITE.alpha(a);
+            ui.c = Palette { text: Color::WHITE, dim: white(0.76), faint: white(0.48), track: white(0.24), dark: true, ..glass };
+        }
+        Some(k) => ui.p.image(&k.art, cover, 10.0, 1.0),
         None => {
-            ui.p.fill(cover, 13.0, c.track);
-            ui.picture(&IconRef::App(t.app.clone()), cover.center(44.0, 44.0));
+            ui.p.fill(cover, 10.0, glass.track);
+            ui.picture(&IconRef::App(t.app.clone()), cover.center(48.0, 48.0));
         }
     }
-    ui.spot(cover, tr("Open the player"), 13.0, Act::OpenPlayer);
-    a.cut_left(14.0);
-    let mut top = a.cut_top(40.0);
-    if t.sources > 1 {
-        let b = top.cut_right(30.0);
-        ui.icon_button(rect(b.x, b.y, 28.0, 28.0), g::CAST, tr("Another player"), Act::Media(smooth_platform::media::Cmd::Other));
+    ui.spot(cover, tr("Open the player"), 10.0, Act::OpenPlayer);
+    let c = ui.c;
+    let x = cover.right() + 18.0;
+    let a = rect(x, r.y, r.right() - 18.0 - x, r.h);
+    // From the edge inwards: the signs end where the line of the song ends, their highlights a little further.
+    let mut top = rect(a.x, a.y + 14.0, a.w + 7.0, 44.0);
+    let mut place = || {
+        let b = top.cut_right(32.0);
+        rect(b.x + 4.0, b.y - 1.0, 28.0, 28.0)
+    };
+    // All the words stand on the side of their sign.
+    let mut switch = |glyph, label: &str, on, turn: fn(&mut Config)| {
+        let b = place();
+        lamp(ui, glyph, b, on);
+        let s = ui.spot(b, label, 14.0, Act::Set(std::rc::Rc::new(turn)));
+        (s.role, s.tip) = (Role::Toggle(on), Some(label.into()));
+    };
+    switch(g::BESIDE, tr("All the words"), st.cfg.lyrics_at_home(), Config::switch_words);
+    switch(g::VERSE, tr("Lyrics"), st.cfg.wants_lyrics(), Config::switch_lyrics);
+    if !st.behind.is_empty() {
+        ui.icon_button(place(), g::CAST, tr("Another player"), Act::Another).tip = Some(tr("Another player").into());
     }
-    ui.spot(rect(top.x - 8.0, top.y - 2.0, top.w + if t.sources > 1 { 4.0 } else { 8.0 }, top.h + 2.0), tr("Open the player"), 10.0, Act::OpenPlayer);
+    ui.spot(rect(top.x - 8.0, top.y - 3.0, top.w + 8.0, top.h + 2.0), tr("Open the player"), 10.0, Act::OpenPlayer);
+    let (title, style) = (rect(top.x, top.y, top.w - 4.0, 24.0), Ui::style(16.5, 600, c.text, Align::Left));
+    if st.cfg.look.marquee && st.look.animations && ui.p.measure(&t.title, style.size, style.weight) > title.w {
+        ui.out.marquee = Some((title, t.title.clone(), style));
+    } else {
+        ui.p.text(&t.title, title, style);
+    }
     let artist = if t.artist.is_empty() { tr("Unknown artist") } else { &t.artist };
-    ui.text(&t.title, rect(top.x, top.y, top.w, 21.0), 14.5, 600, c.text);
-    ui.text(artist, rect(top.x, top.y + 20.0, top.w, 18.0), 12.5, 400, c.dim);
-    let mut keys = a.cut_bottom(32.0);
+    ui.text(artist, rect(top.x, top.y + 23.0, title.w, 18.0), 13.0, 400, c.dim);
+
     let now = t.now();
     if t.duration > 0.0 {
-        let line = rect(a.x, a.y + 3.0, a.w, 14.0);
-        let bar = rect(line.x, line.cy() - 2.0, line.w, 4.0);
-        let v = (now / t.duration) as f32;
+        let line = rect(a.x, a.y + 63.0, a.w, 14.0);
+        let bar = line.center(line.w, 4.0);
+        let v = (now / t.duration).clamp(0.0, 1.0) as f32;
         ui.p.fill(bar, 2.0, c.track);
-        ui.p.fill(rect(bar.x, bar.y, (bar.w * v).max(4.0), 4.0), 2.0, tint);
+        ui.p.fill(rect(bar.x, bar.y, (bar.w * v).max(4.0), 4.0), 2.0, c.text);
         if t.can_seek {
-            ui.p.circle(bar.x + bar.w * v, bar.cy(), 5.0, tint.mix(c.text, 0.3));
             let s = ui.spot(line, tr("Position"), 0.0, Act::Slide(Slide::Seek));
             s.role = Role::Slider;
             s.glow = None;
             s.value = v;
         }
-        let w = 56.0;
-        ui.text(&countdown(now as i64), keys.cut_left(w), 11.5, 400, c.dim);
-        ui.right(&countdown(t.duration as i64), keys.cut_right(w), 11.5, 400, c.dim);
+        let mut times = rect(a.x, a.y + 77.0, a.w, 16.0);
+        ui.text(&countdown(now as i64), times.cut_left(56.0), 11.0, 400, c.dim);
+        ui.right(&countdown(t.duration as i64), times.cut_right(56.0), 11.0, 400, c.dim);
     }
-    use smooth_platform::media::Cmd;
+    let keys = rect(a.x, a.y + 82.0, a.w, 38.0);
     transport_keys(ui, keys, t.playing, t.can_prev.then_some(Cmd::Prev), Some(Cmd::Toggle), t.can_next.then_some(Cmd::Next));
+    ui.c = glass;
+}
+/// The sign of a switch: full and bright while it is on, else only its outline.
+fn lamp(ui: &Ui, glyph: char, r: Rect, on: bool) {
+    let c = ui.c;
+    if on {
+        if glyph == g::VERSE {
+            let q = r.center(14.4, 13.8);
+            ui.p.fill(rect(q.x, q.y, q.w, 11.4), 2.6, c.text);
+            ui.p.polygon(&[(q.x + 3.0, q.y + 10.6), (q.x + 6.4, q.y + 10.6), (q.x + 3.3, q.y + 13.2)], 0.6, c.text);
+        } else {
+            let q = r.center(14.4, 10.6);
+            ui.p.fill(rect(q.right() - 5.6, q.y, 5.6, q.h), 2.0, c.text);
+        }
+    }
+    ui.sign(glyph, r, 15.0, if on { c.text } else { c.faint });
 }
 
-pub(super) fn transport_keys(
-    ui: &mut Ui,
-    keys: Rect,
-    playing: bool,
-    prev: Option<smooth_platform::media::Cmd>,
-    toggle: Option<smooth_platform::media::Cmd>,
-    next: Option<smooth_platform::media::Cmd>,
-) {
+/// Back, play and forth, as high as `keys`.
+pub(super) fn transport_keys(ui: &mut Ui, keys: Rect, playing: bool, prev: Option<Cmd>, toggle: Option<Cmd>, next: Option<Cmd>) {
     let c = ui.c;
-    let m = keys.center(128.0, 32.0);
-    let [p, k, n] = [0.0, 48.0, 96.0].map(|x| rect(m.x + x, m.y, 32.0, 32.0));
-    if let Some(cmd) = prev {
-        ui.icon_button(p, g::PREV, tr("Previous"), Act::Media(cmd));
-    }
+    let h = keys.h;
+    let m = keys.center(h + 100.0, h);
     if let Some(cmd) = toggle {
-        ui.p.circle(k.cx(), k.cy(), 16.0, c.text);
-        let ink = if c.dark { smooth_core::color::rgb(0x111114) } else { smooth_core::color::Color::WHITE };
-        ui.p.icon(if playing { g::PAUSE } else { g::PLAY }, k, 14.0, ink);
-        ui.spot(k, if playing { tr("Pause") } else { tr("Play") }, 16.0, Act::Media(cmd));
+        let k = m.center(h, h);
+        let (glyph, label) = if playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
+        ui.p.circle(k.cx(), k.cy(), h / 2.0, c.text);
+        ui.sign(glyph, k, (h * 0.44).round(), if c.dark { rgb(0x111114) } else { Color::WHITE });
+        ui.spot(k, label, h / 2.0, Act::Media(cmd));
     }
-    if let Some(cmd) = next {
-        ui.icon_button(n, g::NEXT, tr("Next"), Act::Media(cmd));
+    for (cmd, glyph, label, x) in [(prev, g::PREV, tr("Previous"), m.x), (next, g::NEXT, tr("Next"), m.right() - 32.0)] {
+        let Some(cmd) = cmd else { continue };
+        let k = rect(x, m.cy() - 16.0, 32.0, 32.0);
+        ui.sign(glyph, k, 17.0, c.text);
+        ui.spot(k, label, 16.0, Act::Media(cmd));
     }
 }
 
@@ -414,7 +539,7 @@ pub fn body(ui: &mut Ui) {
     }
 }
 
-fn calendar(ui: &mut Ui, mut a: Rect) {
+fn calendar(ui: &mut Ui, mut a: Rect, room: &Room) {
     let (st, c) = (ui.st, ui.c);
     let monday = st.cfg.general.week_starts_monday;
     let today = st.today();
@@ -440,10 +565,10 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
         ui.center(weekday_short(first.add(i as i64).weekday()).trim_end_matches('.'), r, 11.5, 400, c.faint);
     }
     for week in 0..weeks(st) {
-        for (i, r) in a.cut_top(40.0).inset(0.0, 1.0).columns(7, 4.0).into_iter().enumerate() {
+        for (i, r) in a.cut_top(room.week).inset(0.0, 1.0).columns(7, 4.0).into_iter().enumerate() {
             let d = first.add((week * 7 + i) as i64);
             let on = d == st.day;
-            let q = r.center(36.0, 36.0);
+            let q = r.center(room.week - 4.0, room.week - 4.0);
             if on {
                 ui.p.fill(q, 12.0, c.accent);
             } else if d == today {
@@ -471,7 +596,7 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     if list.is_empty() {
         ui.text(tr("Nothing planned"), a.cut_top(40.0).inset(4.0, 0.0), 13.0, 400, c.dim);
     }
-    for (i, (start, end, title, place, own)) in list.iter().take(4).enumerate() {
+    for (i, (start, end, title, place, own)) in list.iter().take(room.events).enumerate() {
         let mut r = a.cut_top(40.0).inset(0.0, 2.0);
         ui.p.fill(r, 11.0, c.card);
         let all_day = end - start >= 86400 || minutes(*start) == 0 && (own.is_some() || end > start && minutes(*end) == 0);
@@ -483,8 +608,8 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
         if let Some(k) = own {
             ui.icon_button(r.cut_right(32.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::EventDelete(*k));
         }
-        if i == 3 && list.len() > 4 {
-            ui.right(&format!("+{}", list.len() - 4), r.cut_right(34.0).inset(6.0, 0.0), 12.0, 600, c.dim);
+        if i + 1 == room.events && list.len() > room.events {
+            ui.right(&format!("+{}", list.len() - room.events), r.cut_right(34.0).inset(6.0, 0.0), 12.0, 600, c.dim);
         }
         let w = ui.p.measure(title, 13.0, 400).min(r.w);
         ui.text(title, r, 13.0, 400, if past { c.dim } else { c.text });

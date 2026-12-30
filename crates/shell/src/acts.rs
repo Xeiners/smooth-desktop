@@ -11,7 +11,7 @@ use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::{quickadd, Rect};
-use smooth_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
+use smooth_platform::{apps, audio, clipboard, media, net, notify, power, switches, taskbar, tray, util, vscode, wallpaper, wins};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
 
@@ -25,6 +25,15 @@ pub struct At {
     pub y: f32,
 }
 
+/// What is wanted of something that was found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    Open,
+    /// The place it is in.
+    Place,
+    Admin,
+}
+
 impl App {
     pub fn show_desktop(&mut self) {
         self.close(false);
@@ -33,6 +42,10 @@ impl App {
         }
     }
     pub fn act(&mut self, a: Act, at: At) {
+        if !matches!(a, Act::Record(_)) {
+            // Something else was clicked.
+            self.record(None);
+        }
         // A menu is gone once something was chosen from it.
         if at.slot == Slot::Menu {
             self.close_menu();
@@ -140,6 +153,8 @@ impl App {
             }
 
             Act::OpenPlayer => self.open_player(),
+            Act::Another => self.another(),
+            Act::Line(i) => self.sing_from(i),
             Act::Media(c) => {
                 if c == media::Cmd::Toggle {
                     // Do not wait for the player to answer.
@@ -190,7 +205,13 @@ impl App {
                 self.st.tab = t;
                 self.dirty |= topic::VIEW;
             }
-            Act::Paste(id) => self.paste(id),
+            Act::Paste(id) => self.paste(id, false),
+            Act::PastePlain(id) => self.paste(id, true),
+            Act::StashSave(id) => self.save_picture(id),
+            Act::Touch(id) => self.touch(id, at.monitor),
+            Act::Retouch(t) => self.retouch(t),
+            // It counts while the button is held.
+            Act::Sketch => {}
             Act::StashCopy(id) => self.copy_item(id),
             Act::Sort(s) => self.sort_clips(s),
             Act::Edit(p) => self.draw_on(p),
@@ -270,10 +291,36 @@ impl App {
             }
             Act::Field(f) => self.set_field(Some(f)),
             Act::Submit(f) => self.submit(f),
-            Act::Result(i) => {
-                if let Some(h) = self.st.results.get(i).cloned() {
-                    self.act(h.act, at);
+            Act::Record(of) => self.record(of),
+            Act::Result(i) => self.pick(i, How::Open, at),
+            Act::Code(p) => {
+                self.expect();
+                self.close(false);
+                let p = (*p).clone();
+                util::thread("open", move || {
+                    vscode::open(&p);
+                });
+            }
+            Act::OnFile(what, path) => {
+                if what == OnFile::Delete {
+                    // Mostly nothing shows that could take the keyboard.
+                    self.close(true);
+                } else {
+                    self.expect();
+                    self.close(false);
                 }
+                let (x, y) = self.screen(at.monitor).map_or((0, 0), |s| (s.m.x + (at.x * s.scale).round() as i32, s.m.y + (at.y * s.scale).round() as i32));
+                util::thread("open", move || crate::parts::on_file(what, &path, x, y));
+            }
+            Act::CopyFile(path) => {
+                if self.run.hands_off || clipboard::write(self.link_host(), &clipboard::Clip::Files(vec![path.clone()])) {
+                    self.close(true);
+                    self.say(tr("Copied"), &path);
+                }
+            }
+            Act::EmptyBin => {
+                self.close(true);
+                util::thread("bin", util::empty_bin);
             }
 
             Act::Session(s) => {
@@ -315,6 +362,23 @@ impl App {
             }
             Act::Disconnect => {
                 let _ = self.to.net.send(net::Cmd::Disconnect);
+            }
+            Act::Hotspot(on) => {
+                if let Some(h) = &mut self.st.switches.hotspot {
+                    (h.on, h.busy) = (on, true);
+                }
+                let _ = self.to.switches.send(switches::Cmd::Hotspot(on));
+                self.dirty |= topic::NET;
+            }
+            Act::Switch(s, on) => {
+                self.st.switches.set(s, on);
+                let _ = self.to.switches.send(switches::Cmd::Switch(s, on));
+                self.dirty |= topic::NET;
+            }
+            Act::Project(p) => {
+                self.st.switches.project = Some(p);
+                let _ = self.to.switches.send(switches::Cmd::Project(p));
+                self.dirty |= topic::NET;
             }
             Act::Output(id) => {
                 self.st.sound.device.clone_from(&id);
@@ -420,15 +484,22 @@ impl App {
             Act::Copy(t) => {
                 if self.copy(&t) {
                     self.close(true);
-                    self.say(tr("Copied"), &t);
+                    self.say_copied(StashKind::Text(t.clone()), &t);
                 }
             }
+            Act::Zone(z) => self.zone(z, at),
             Act::Town(t) => {
                 self.st.drafts.insert(Field::Town, TextBox::default());
                 self.set_field(None);
                 self.set(|c| c.weather.town = Some(t));
             }
-            Act::Set(f) => self.set(|c| f(c)),
+            Act::Set(f) => {
+                self.set(|c| f(c));
+                if self.panel() == Some(&What::Quick(Quick::Tiles)) {
+                    self.st.tile_rows = self.st.tile_rows.max(crate::views::tiles::rows_now(&self.st));
+                    self.dirty |= topic::VIEW;
+                }
+            }
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());
@@ -538,6 +609,28 @@ impl App {
             });
         }
     }
+    /// Do something with the `i`th answer. What cannot be taken back waits for being asked twice.
+    pub fn pick(&mut self, i: usize, how: How, at: At) {
+        let Some(h) = self.st.results.get(i).cloned() else { return };
+        if h.asks && self.st.armed.as_deref() != Some(h.key.as_str()) {
+            (self.st.selected, self.st.armed) = (i, Some(h.key));
+            self.dirty |= topic::SEARCH;
+            return;
+        }
+        let place = || h.place(&self.st).or_else(|| h.admin());
+        let act = match how {
+            How::Open => None,
+            How::Place => place(),
+            How::Admin => h.admin(),
+        };
+        // Files are not remembered by those who do not want to see them.
+        if how != How::Place && !h.key.is_empty() && (self.st.cfg.search.recent || !h.is_file()) {
+            self.st.habits.note(&h.key, util::now());
+            self.unsaved.habits = true;
+            self.after(Tick::Save, 1000);
+        }
+        self.act(act.unwrap_or(h.act), at);
+    }
     fn launch(&mut self, id: String, admin: bool) {
         self.expect();
         self.close(false);
@@ -613,7 +706,12 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
-            Field::Search | Field::Filter | Field::Clips => {}
+            Field::Search | Field::Filter | Field::Clips | Field::Touch => {}
+            Field::Talk => {
+                if self.say_to_phone(&text) {
+                    clear(self);
+                }
+            }
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 // On another day's page a day has to be named only to mean a different one.
@@ -692,7 +790,7 @@ impl App {
         if taken {
             self.copy(&hex);
             self.keep(StashKind::Text(hex.clone()));
-            self.say(tr("Copied"), &hex);
+            self.say_copied(StashKind::Text(hex.clone()), &hex);
         } else {
             self.cursor_tip(hex, x, y);
         }

@@ -14,6 +14,12 @@ pub const FACE: &str = "face:";
 /// Pictures to look at closely: only a few of them are kept.
 pub const BIG: &str = "big:";
 
+/// The one that is being drawn on, as fine as it gets.
+pub const FULL: &str = "full:";
+
+/// Pictures of the talk with a phone, as large as they are shown there.
+pub const SENT: &str = "sent:";
+
 /// Slow; runs on a worker thread. `window` is one of the app's, if it has any.
 pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     if let Some(p) = key.strip_prefix("preview:") {
@@ -21,6 +27,12 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     }
     if let Some(p) = key.strip_prefix(BIG) {
         return image::load(p, crate::jobs::BIG).ok().or_else(|| apps::preview(p, 256));
+    }
+    if let Some(p) = key.strip_prefix(FULL) {
+        return image::load(p, 4096).ok();
+    }
+    if let Some(p) = key.strip_prefix(SENT) {
+        return image::load(p, 480).ok().or_else(|| apps::preview(p, 256));
     }
     if let Some(p) = key.strip_prefix("wall:") {
         return image::load(p, 280).ok();

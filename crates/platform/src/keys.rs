@@ -1,6 +1,7 @@
 //! The keys the shell answers instead of Windows. The hook has a thread to itself: whatever the
 //! rest of the program does, typing stays immediate.
 use crate::Post;
+use smooth_core::chord::{Chord, Mods};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering::Relaxed};
 use windows::core::{w, PCWSTR};
@@ -21,8 +22,12 @@ pub enum Key {
     Notifications,
     Tray,
     Search,
-    /// Alt+Space: the quick search.
+    /// The quick search, by keys that can be chosen: Alt+Space at first.
     Find,
+    /// A colour from the screen, by keys that can be chosen too: Ctrl+Shift+C at first.
+    Pick,
+    /// While `RECORD` is on: what is held down now, and the key that was pressed with it; 0 for none.
+    Record(Mods, u16),
     /// Win+V: what was copied.
     Clips,
     /// Ctrl+Win+V: the volume of each app, and where the sound goes.
@@ -50,6 +55,8 @@ pub enum Key {
     DeskPaste,
     /// The space bar there: a look into the selected file. With `true` it only closes.
     DeskLook(bool),
+    /// Ctrl+Win and an arrow: the desktop on the right, or on the left.
+    Desk(bool),
     /// A shortcut that belongs to Windows, but Windows did not get to see it. With Shift?
     Native(u16, bool),
 }
@@ -59,12 +66,20 @@ pub static WIN_ONLY: AtomicBool = AtomicBool::new(false);
 pub static WIN: AtomicBool = AtomicBool::new(false);
 pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
-pub static CLIPS: AtomicBool = AtomicBool::new(false);
 pub static NOTES: AtomicBool = AtomicBool::new(false);
 /// Our own file manager and task manager answer their keys.
 pub static FILES: AtomicBool = AtomicBool::new(false);
 pub static TASKS: AtomicBool = AtomicBool::new(false);
-pub static FIND: AtomicBool = AtomicBool::new(false);
+pub static DESKS: AtomicBool = AtomicBool::new(false);
+/// The keys of the quick search, packed; 0 for none.
+pub static FIND: AtomicU32 = AtomicU32::new(0);
+/// Those of the colour picker.
+pub static PICK: AtomicU32 = AtomicU32::new(0);
+/// Those of the list of copied things.
+pub static CLIPS: AtomicU32 = AtomicU32::new(0);
+/// The next key goes to our own window as `Key::Record` and nowhere else. It ends with that key, so whatever happens to
+/// the shell, no more than one is lost.
+pub static RECORD: AtomicBool = AtomicBool::new(false);
 /// Our menu on the desktop, and our copying.
 pub static DESK: AtomicBool = AtomicBool::new(false);
 /// Set by the shell while the window switcher is open.
@@ -139,11 +154,14 @@ struct On {
     win: bool,
     alt_tab: bool,
     volume: bool,
-    clips: bool,
     notes: bool,
     files: bool,
     tasks: bool,
-    find: bool,
+    desks: bool,
+    find: Option<Chord>,
+    pick: Option<Chord>,
+    clips: Option<Chord>,
+    record: bool,
     switching: bool,
     /// Windows refuses the keys we would slip in. Some games see to that, even while they are minimised. Then the only
     /// way to keep its Start menu closed is not to tell it about Win at all.
@@ -217,6 +235,11 @@ impl Machine {
         }
         let was = std::mem::replace(&mut self.down[i], down);
         let mut out = self.decide(vk, down, was, on, now);
+        if on.record && down != was && modifier(vk) {
+            // Windows sees them, but letting go of one is not to open anything.
+            (self.kept, self.alt_kept) = (self.kept || self.win, self.alt_kept || self.alt);
+            out.key = Some(Key::Record(self.held(), 0));
+        }
         if !down {
             out.swallow = std::mem::take(&mut self.eaten[i]);
         } else if !out.swallow {
@@ -225,6 +248,13 @@ impl Machine {
             self.eaten[i] = true;
         }
         out
+    }
+    /// What is held down. With AltGr nothing counts: it comes with Ctrl, and is for writing.
+    fn held(&self) -> Mods {
+        if self.down[VK_RMENU.0 as usize] {
+            return Mods::NONE;
+        }
+        Mods { win: self.win, ctrl: self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize], alt: self.alt, shift: self.shift }
     }
     fn decide(&mut self, vk: u16, down: bool, was: bool, on: &On, now: u32) -> Verdict {
         let v = VIRTUAL_KEY(vk);
@@ -300,10 +330,17 @@ impl Machine {
         if on.tasks && v == VK_ESCAPE && !self.win && !self.alt && self.shift && (self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize]) {
             return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::Tasks) };
         }
-        // Not with AltGr, which comes with Ctrl: there it writes a space that does not break.
-        if on.find && v == VK_SPACE && self.alt && !on.switching && !self.win && !self.shift && ![VK_RMENU, VK_LCONTROL, VK_RCONTROL].iter().any(|k| self.down[k.0 as usize]) {
-            self.alt_kept = true;
-            return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::Find) };
+        // Not the keys of the player on some keyboards.
+        if on.record && !(0xA6..=0xB7).contains(&vk) {
+            let fresh = down && !was;
+            (self.kept, self.alt_kept) = (self.kept || self.win, self.alt_kept || self.alt);
+            return Verdict { swallow: fresh || self.eaten[vk as usize & 255], mask: fresh && self.win, key: fresh.then(|| Key::Record(self.held(), vk)) };
+        }
+        let chosen = [(on.find, Key::Find), (on.pick, Key::Pick), (on.clips, Key::Clips)].into_iter().filter_map(|(c, k)| Some((c?, k)));
+        if let Some((c, k)) = chosen.filter(|_| !on.switching).find(|(c, _)| c.key == vk && c.mods == self.held()) {
+            (self.kept, self.alt_kept) = (self.kept || c.mods.win, self.alt_kept || c.mods.alt);
+            // Win pressed alone is Start, and Shift with Ctrl or Alt is another keyboard: Windows has to see something between.
+            return Verdict { swallow: true, mask: down && !was && (c.mods.win || c.mods.shift), key: (down && !was).then_some(k) };
         }
         if on.switching && self.alt {
             self.alt_kept = true;
@@ -315,9 +352,12 @@ impl Machine {
                 self.kept = true;
                 return Verdict { swallow: true, mask: down && !was, key: (down && !was).then_some(Key::Sound) };
             }
+            if !self.alt && ctrl && !self.shift && on.desks && matches!(v, VK_LEFT | VK_RIGHT) {
+                self.kept = true;
+                return Verdict { swallow: true, mask: down && !was, key: (down && !was).then_some(Key::Desk(v == VK_RIGHT)) };
+            }
             if !self.alt && !ctrl {
                 let k = match vk {
-                    0x56 if on.clips && !self.shift => Some(Key::Clips),
                     0x45 if on.files && !self.shift => Some(Key::Files),
                     _ if !on.win => None,
                     0x31..=0x39 => Some(Key::App(vk as usize - 0x31, self.shift)),
@@ -347,6 +387,15 @@ impl Machine {
         }
         out
     }
+}
+
+fn modifier(vk: u16) -> bool {
+    matches!(VIRTUAL_KEY(vk), VK_LWIN | VK_RWIN | VK_MENU | VK_LMENU | VK_RMENU | VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_CONTROL | VK_LCONTROL | VK_RCONTROL)
+}
+/// The names of keys as they stand on this keyboard, such as `Alt + Space`.
+pub fn shown(c: Chord) -> String {
+    let sign = |k: u16| char::from_u32(unsafe { MapVirtualKeyW(k as u32, MAPVK_VK_TO_CHAR) } & 0x7FFF).filter(|c| !c.is_control() && !c.is_whitespace()).map(|c| c.to_uppercase().collect());
+    c.parts(sign).join(" + ")
 }
 
 /// The shortcuts of Windows that the shell can carry out by itself.
@@ -399,11 +448,15 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     win: WIN.load(Relaxed),
                     alt_tab: ALT_TAB.load(Relaxed),
                     volume: VOLUME.load(Relaxed),
-                    clips: CLIPS.load(Relaxed),
                     notes: NOTES.load(Relaxed),
                     files: FILES.load(Relaxed),
                     tasks: TASKS.load(Relaxed),
-                    find: FIND.load(Relaxed),
+                    desks: DESKS.load(Relaxed),
+                    find: Chord::unpack(FIND.load(Relaxed)),
+                    pick: Chord::unpack(PICK.load(Relaxed)),
+                    clips: Chord::unpack(CLIPS.load(Relaxed)),
+                    // Only what is meant for us: the moment another program has the keyboard, it gets the keys.
+                    record: RECORD.load(Relaxed) && crate::wins::pid(GetForegroundWindow()) == GetCurrentProcessId(),
                     switching: SWITCHING.load(Relaxed),
                     // Tried out before it matters: once Windows has seen Win it is too late.
                     deaf: down && matches!(VIRTUAL_KEY(k.vkCode as u16), VK_LWIN | VK_RWIN) && !mask_key(),
@@ -431,6 +484,9 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                         if matches!(key, Key::Switch(_)) {
                             SWITCHING.store(true, Relaxed);
                         }
+                        if matches!(key, Key::Record(_, 1..)) {
+                            RECORD.store(false, Relaxed);
+                        }
                         p(key);
                     }
                     v
@@ -454,10 +510,16 @@ const NOTE: PCWSTR = w!("SmoothKeys");
 fn window(h: isize) -> HWND {
     HWND(h as _)
 }
+/// What it is told, in this order. The keys that can be chosen come after them.
+static SHARED: [&AtomicBool; 8] = [&WIN, &ALT_TAB, &VOLUME, &NOTES, &WIN_ONLY, &FILES, &TASKS, &DESKS];
+static CHOSEN: [&AtomicU32; 3] = [&FIND, &PICK, &CLIPS];
+/// So many bits has a packed `Chord`.
+const CHORD: usize = 12;
 fn share(on: bool) {
     let h = HOST.load(Relaxed);
     if h != 0 {
-        let bits = if on { [&WIN, &ALT_TAB, &VOLUME, &CLIPS, &NOTES, &WIN_ONLY, &FILES, &FIND, &TASKS].iter().enumerate().map(|(i, b)| (b.load(Relaxed) as usize) << i).sum() } else { 0usize };
+        let keys = || CHOSEN.iter().rev().fold(0, |n, k| n << CHORD | k.load(Relaxed) as usize);
+        let bits = if on { SHARED.iter().rev().fold(keys(), |n, b| n << 1 | b.load(Relaxed) as usize) } else { 0 };
         unsafe {
             let _ = SetPropW(window(h), NOTE, Some(HANDLE(bits as _)));
         }
@@ -484,8 +546,11 @@ fn ours_to_answer() -> bool {
         }
         if high {
             let bits = GetPropW(window(host), NOTE).0 as usize;
-            for (i, b) in [&WIN, &ALT_TAB, &VOLUME, &CLIPS, &NOTES, &WIN_ONLY, &FILES, &FIND, &TASKS].iter().enumerate() {
+            for (i, b) in SHARED.iter().enumerate() {
                 b.store(bits >> i & 1 != 0, Relaxed);
+            }
+            for (i, k) in CHOSEN.iter().enumerate() {
+                k.store((bits >> (SHARED.len() + i * CHORD) & ((1 << CHORD) - 1)) as u32, Relaxed);
             }
         }
         high
@@ -532,10 +597,13 @@ impl Key {
             Key::Mute => (12, 0),
             Key::Notifications => (13, 0),
             Key::Sound => (14, 0),
+            Key::Record(..) => (0, 0), // nor are our settings
             Key::DeskNear | Key::DeskMenu(..) | Key::DeskKey | Key::DeskPaste | Key::DeskLook(_) => (0, 0), // the desktop is no program with more rights
             Key::Files => (16, 0),
             Key::Tasks => (17, 0),
             Key::Find => (18, 0),
+            Key::Pick => (19, 0),
+            Key::Desk(right) => (20, right as isize),
             Key::Native(k, shift) => (15, (k as isize) << 1 | shift as isize),
         }
     }
@@ -559,6 +627,8 @@ impl Key {
             16 => Key::Files,
             17 => Key::Tasks,
             18 => Key::Find,
+            19 => Key::Pick,
+            20 => Key::Desk(b != 0),
             _ => return None,
         })
     }
@@ -752,7 +822,7 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win_only: false, win: true, alt_tab: true, volume: true, clips: true, notes: true, files: false, tasks: false, find: false, switching: false, deaf: false };
+    const ALL: On = On { win_only: false, win: true, alt_tab: true, volume: true, clips: Some(Chord::CLIPS), notes: true, files: false, tasks: false, desks: false, find: None, pick: None, record: false, switching: false, deaf: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on, 0, false)).collect()
     }
@@ -775,7 +845,7 @@ mod tests {
     }
     #[test]
     fn game_mode_keeps_win_combinations_native() {
-        let on = On { win_only: true, win: false, alt_tab: false, volume: false, clips: false, notes: false, files: false, tasks: false, find: false, switching: false, deaf: false };
+        let on = On { win_only: true, win: false, alt_tab: false, volume: false, clips: None, notes: false, files: false, tasks: false, desks: false, find: None, pick: None, record: false, switching: false, deaf: false };
         for win in [LWIN, VK_RWIN.0] {
             let press = [(win, true), (win, false)];
             assert_eq!(run(&mut Machine::default(), &on, &press)[1], Verdict { swallow: false, mask: true, key: Some(Key::Win) });
@@ -789,7 +859,7 @@ mod tests {
     }
     #[test]
     fn when_windows_takes_no_keys_from_us() {
-        for on in [On { deaf: true, ..ALL }, On { deaf: true, win_only: true, win: false, clips: false, notes: false, ..ALL }] {
+        for on in [On { deaf: true, ..ALL }, On { deaf: true, win_only: true, win: false, clips: None, notes: false, ..ALL }] {
             // On its own: Windows hears nothing of it, so it cannot open its Start either.
             let v = run(&mut Machine::default(), &on, &[(LWIN, true), (LWIN, true), (LWIN, false)]);
             assert!(v.iter().all(|v| v.swallow));
@@ -824,7 +894,7 @@ mod tests {
     #[test]
     fn game_switcher_works_with_or_without_start() {
         for win_only in [false, true] {
-            let on = On { win_only, win: false, alt_tab: true, volume: false, clips: false, notes: false, files: false, tasks: false, find: false, switching: false, deaf: false };
+            let on = On { win_only, win: false, alt_tab: true, volume: false, clips: None, notes: false, files: false, tasks: false, desks: false, find: None, pick: None, record: false, switching: false, deaf: false };
             let mut m = Machine::default();
             let start = run(&mut m, &on, &[(ALT, true), (TAB, true)]);
             assert_eq!(start[1], Verdict { swallow: true, mask: false, key: Some(Key::Switch(false)) });
@@ -864,9 +934,14 @@ mod tests {
             assert_eq!(v[4], Verdict { swallow: false, mask: true, key: None });
         }
         // Otherwise the list of Windows opens, and Win+Shift+V is somebody else's.
-        for (on, keys) in [(On { clips: false, ..ALL }, &press[..]), (ALL, &[(LWIN, true), (VK_LSHIFT.0, true), (V, true), (V, false)])] {
+        for (on, keys) in [(On { clips: None, ..ALL }, &press[..]), (ALL, &[(LWIN, true), (VK_LSHIFT.0, true), (V, true), (V, false)])] {
             assert!(run(&mut Machine::default(), &on, keys).iter().all(|v| *v == Verdict::default()));
         }
+        // By other keys, and then Win+V is free again.
+        let on = On { clips: Some(chord("Ctrl+Alt+V")), ..ALL };
+        let v = run(&mut Machine::default(), &on, &[(VK_LCONTROL.0, true), (ALT, true), (V, true), (V, false), (ALT, false)]);
+        assert_eq!((v[2].key, v[2].swallow, v[4].mask), (Some(Key::Clips), true, true));
+        assert!(run(&mut Machine::default(), &on, &press).iter().all(|v| *v == Verdict::default()));
         // Nothing else is touched when only this is on.
         let v = run(&mut Machine::default(), &On { win: false, ..ALL }, &[(LWIN, true), (0x33, true), (0x33, false), (LWIN, false)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
@@ -953,9 +1028,9 @@ mod tests {
         const V: u16 = 0x56;
         let no_win = Held { win: false, alt: false, shift: false, ctrl: false };
 
-        // Passthrough (clips: false): system Win+V opens and releasing Win neither masks nor opens Start.
+        // Passthrough (clips: None): system Win+V opens and releasing Win neither masks nor opens Start.
         let mut m = Machine::default();
-        let off = On { clips: false, ..ALL };
+        let off = On { clips: None, ..ALL };
         assert_eq!(m.step(LWIN, true, &off, 0, false), Verdict::default());
         m.agree(V, no_win, 200);
         assert_eq!(m.step(V, true, &off, 200, false), Verdict::default());
@@ -963,7 +1038,7 @@ mod tests {
         assert_eq!(m.step(V, false, &off, 300, false), Verdict::default());
         assert_eq!(m.step(LWIN, false, &off, 360, false), Verdict::default());
 
-        // Kept (clips: true): Win+V is swallowed and emits Key::Clips; releasing Win only masks.
+        // Kept (clips: Win+V): Win+V is swallowed and emits Key::Clips; releasing Win only masks.
         let mut m = Machine::default();
         assert_eq!(m.step(LWIN, true, &ALL, 0, false), Verdict::default());
         m.agree(V, no_win, 200);
@@ -1066,7 +1141,7 @@ mod tests {
     }
     #[test]
     fn everything_off_changes_nothing() {
-        let off = On { win: false, alt_tab: false, volume: false, clips: false, notes: false, ..ALL };
+        let off = On { win: false, alt_tab: false, volume: false, clips: None, notes: false, ..ALL };
         let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
     }
@@ -1074,7 +1149,7 @@ mod tests {
     #[test]
     fn alt_space_opens_the_quick_search() {
         const SPACE: u16 = VK_SPACE.0;
-        let on = On { find: true, ..ALL };
+        let on = On { find: Some(Chord::FIND), ..ALL };
         let keys = [(ALT, true), (SPACE, true), (SPACE, true), (SPACE, false), (ALT, false), (SPACE, true)];
         let v = run(&mut Machine::default(), &on, &keys);
         assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::Find) });
@@ -1090,6 +1165,123 @@ mod tests {
         // Switched off, it stays with Windows.
         assert!(run(&mut Machine::default(), &ALL, &keys).iter().all(|v| *v == Verdict::default()));
         assert_eq!(Key::unpack(Key::Find.pack().0, 0), Some(Key::Find));
+    }
+
+    fn chord(s: &str) -> Chord {
+        Chord::try_from(s.to_string()).unwrap()
+    }
+    #[test]
+    fn the_quick_search_by_other_keys() {
+        const CTRL: u16 = VK_LCONTROL.0;
+        const SHIFT: u16 = VK_LSHIFT.0;
+        const Q: u16 = VK_Q.0;
+        let on = |s: &str| On { find: Some(chord(s)), ..ALL };
+        let v = run(&mut Machine::default(), &on("Ctrl+Q"), &[(CTRL, true), (Q, true), (Q, true), (Q, false), (CTRL, false), (Q, true), (Q, false)]);
+        assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::Find) });
+        assert_eq!((v[2].key, v[2].swallow, v[3].swallow), (None, true, true));
+        assert!(v[4..].iter().all(|v| *v == Verdict::default()), "the letter alone is a letter");
+        // Neither with more keys nor with fewer, and Alt+Space is free again.
+        for with in [&[CTRL, SHIFT][..], &[CTRL, ALT], &[ALT], &[SHIFT], &[CTRL, VK_RMENU.0]] {
+            let mut keys: Vec<_> = with.iter().map(|k| (*k, true)).collect();
+            keys.extend([(Q, true), (Q, false)]);
+            assert!(run(&mut Machine::default(), &on("Ctrl+Q"), &keys).iter().all(|v| v.key.is_none() && !v.swallow), "{with:?}");
+        }
+        assert!(run(&mut Machine::default(), &on("Ctrl+Q"), &[(ALT, true), (VK_SPACE.0, true), (VK_SPACE.0, false), (ALT, false)]).iter().all(|v| *v == Verdict::default()));
+        // With Win, Start stays closed afterwards.
+        let v = run(&mut Machine::default(), &on("Win+Space"), &[(LWIN, true), (VK_SPACE.0, true), (VK_SPACE.0, false), (LWIN, false)]);
+        assert_eq!(v[1], Verdict { swallow: true, mask: true, key: Some(Key::Find) });
+        assert_eq!(v[3], Verdict { swallow: false, mask: true, key: None });
+        // With Shift, Windows must not take the rest for a change of the keyboard.
+        let v = run(&mut Machine::default(), &on("Alt+Shift+K"), &[(ALT, true), (SHIFT, true), (VK_K.0, true), (VK_K.0, false), (SHIFT, false), (ALT, false)]);
+        assert_eq!(v[2], Verdict { swallow: true, mask: true, key: Some(Key::Find) });
+        assert!(v[5].mask);
+        assert_eq!(run(&mut Machine::default(), &on("F13"), &[(VK_F13.0, true)])[0].key, Some(Key::Find));
+    }
+    #[test]
+    fn another_desktop_with_the_arrows() {
+        const CTRL: u16 = VK_LCONTROL.0;
+        const LEFT: u16 = VK_LEFT.0;
+        const RIGHT: u16 = VK_RIGHT.0;
+        let on = On { desks: true, ..ALL };
+        let keys = [(CTRL, true), (LWIN, true), (RIGHT, true), (RIGHT, true), (RIGHT, false), (LEFT, true), (LEFT, false), (LWIN, false), (CTRL, false)];
+        let v = run(&mut Machine::default(), &on, &keys);
+        assert_eq!(v[2], Verdict { swallow: true, mask: true, key: Some(Key::Desk(true)) });
+        assert_eq!((v[3].key, v[3].swallow, v[4].swallow), (None, true, true), "one press, one desktop");
+        assert_eq!(v[5].key, Some(Key::Desk(false)));
+        assert!(v[7].mask && v[7].key.is_none(), "Start stays closed");
+        // So does a swipe on the touchpad that Windows was told to turn into these keys.
+        let mut m = Machine::default();
+        let sent: Vec<_> = [(LWIN, true), (CTRL, true), (RIGHT, true), (RIGHT, false), (CTRL, false), (LWIN, false)].iter().map(|k| m.step(k.0, k.1, &on, 0, true)).collect();
+        assert_eq!((sent[2].key, sent[3].swallow, sent[5].key), (Some(Key::Desk(true)), true, None));
+        // Without Ctrl they place the window, and with Shift they are for somebody else.
+        for with in [&[LWIN][..], &[LWIN, CTRL, VK_LSHIFT.0], &[LWIN, CTRL, ALT], &[CTRL]] {
+            let keys: Vec<_> = with.iter().map(|k| (*k, true)).chain([(LEFT, true)]).collect();
+            assert!(run(&mut Machine::default(), &on, &keys).iter().all(|v| v.key.is_none() && !v.swallow), "{with:?}");
+        }
+        // Where it cannot be done they belong to Windows.
+        assert!(run(&mut Machine::default(), &ALL, &keys).iter().all(|v| !v.swallow && v.key.is_none()));
+        for right in [true, false] {
+            let (a, b) = Key::Desk(right).pack();
+            assert_eq!(Key::unpack(a, b), Some(Key::Desk(right)));
+        }
+    }
+    #[test]
+    fn a_colour_by_keys_and_the_letter_stays_a_letter() {
+        const CTRL: u16 = VK_LCONTROL.0;
+        const SHIFT: u16 = VK_LSHIFT.0;
+        const C: u16 = VK_C.0;
+        let on = On { find: Some(Chord::FIND), pick: Some(Chord::PICK), ..ALL };
+        let v = run(&mut Machine::default(), &on, &[(CTRL, true), (SHIFT, true), (C, true), (C, true), (C, false), (SHIFT, false), (CTRL, false)]);
+        assert_eq!(v[2], Verdict { swallow: true, mask: true, key: Some(Key::Pick) });
+        assert_eq!((v[3].key, v[3].swallow, v[4].swallow), (None, true, true), "held down it picks once");
+        // Copying is still copying.
+        assert!(run(&mut Machine::default(), &on, &[(CTRL, true), (C, true), (C, false), (CTRL, false)]).iter().all(|v| *v == Verdict::default()));
+        assert_eq!(run(&mut Machine::default(), &on, &[(ALT, true), (VK_SPACE.0, true)])[1].key, Some(Key::Find), "the other shortcut goes on");
+        assert_eq!(Key::unpack(Key::Pick.pack().0, 0), Some(Key::Pick));
+        // The helper is told of all of them in one number.
+        assert!(Chord { mods: Mods { win: true, ctrl: true, alt: true, shift: true }, key: 0xFF }.pack() < 1 << CHORD);
+        assert!(SHARED.len() + CHOSEN.len() * CHORD <= usize::BITS as usize);
+    }
+    #[test]
+    fn choosing_other_keys() {
+        const CTRL: u16 = VK_LCONTROL.0;
+        const Q: u16 = VK_Q.0;
+        let held = |s: &str| if s.is_empty() { Mods::NONE } else { chord(&format!("{s}+K")).mods };
+        let on = On { record: true, find: Some(Chord::FIND), ..ALL };
+        // Enter is still down from the click on the button.
+        let mut m = Machine::default();
+        run(&mut m, &ALL, &[(VK_RETURN.0, true)]);
+        let v = run(&mut m, &on, &[(VK_RETURN.0, true), (VK_RETURN.0, false), (CTRL, true), (CTRL, true), (Q, true)]);
+        assert!(v[..2].iter().all(|v| *v == Verdict::default()));
+        assert_eq!(v[2], Verdict { key: Some(Key::Record(held("Ctrl"), 0)), ..Default::default() });
+        assert_eq!(v[3], Verdict::default());
+        assert_eq!(v[4], Verdict { swallow: true, mask: false, key: Some(Key::Record(held("Ctrl"), Q)) });
+        // It is over with that key, and the release goes nowhere either.
+        assert!(run(&mut m, &ALL, &[(Q, false)])[0].swallow);
+        // What is in use now is told as well, and does nothing.
+        let mut m = Machine::default();
+        let v = run(&mut m, &on, &[(ALT, true), (VK_SPACE.0, true)]);
+        assert_eq!(v[1].key, Some(Key::Record(held("Alt"), VK_SPACE.0)));
+        assert!(run(&mut m, &ALL, &[(ALT, false)])[0].mask, "or the menu of the window would open");
+        // Win on its own opens nothing now.
+        let v = run(&mut Machine::default(), &on, &[(LWIN, true), (LWIN, false)]);
+        assert_eq!((v[0].key, v[1].key), (Some(Key::Record(held("Win"), 0)), Some(Key::Record(Mods::NONE, 0))));
+        assert!(v[1].mask);
+        let mut m = Machine::default();
+        let v = run(&mut m, &on, &[(LWIN, true), (0x33, true)]);
+        assert_eq!(v[1], Verdict { swallow: true, mask: true, key: Some(Key::Record(held("Win"), 0x33)) });
+        assert_eq!(run(&mut m, &ALL, &[(0x33, false), (LWIN, false)])[1], Verdict { swallow: false, mask: true, key: None });
+        // AltGr is for writing: nothing counts as held.
+        let v = run(&mut Machine::default(), &on, &[(CTRL, true), (VK_RMENU.0, true), (VK_E.0, true)]);
+        assert_eq!(v[2].key, Some(Key::Record(Mods::NONE, VK_E.0)));
+    }
+    #[test]
+    fn keys_are_called_what_stands_on_them() {
+        assert_eq!(shown(Chord::FIND), "Alt + Space");
+        assert_eq!(shown(chord("shift+ctrl+q")), "Ctrl + Shift + Q");
+        // Whatever this keyboard has there, it is one sign.
+        let s = shown(chord("Ctrl+0xBC"));
+        assert!(s.starts_with("Ctrl + ") && s.chars().count() == 8, "{s}");
     }
 
     #[test]

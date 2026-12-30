@@ -2,11 +2,12 @@
 use crate::jobs::{Link, Msg};
 use smooth_core::color::Color;
 use smooth_core::i18n::tr;
-use std::sync::atomic::{AtomicI64, AtomicU8, Ordering::SeqCst};
+use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU8, Ordering::SeqCst};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::*;
@@ -25,9 +26,25 @@ pub fn file() -> Option<String> {
     }
 }
 
+/// Any number of files, of any kind. Blocks as well.
+pub fn files() -> Vec<String> {
+    let ask = || unsafe {
+        CoUninitialize();
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)?;
+        d.SetOptions(d.GetOptions()? | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST)?;
+        d.Show(None)?;
+        let all = d.GetResults()?;
+        (0..all.GetCount()?).map(|i| all.GetItemAt(i)?.GetDisplayName(SIGDN_FILESYSPATH).map(smooth_platform::util::take)).collect::<Result<Vec<_>>>()
+    };
+    ask().unwrap_or_default()
+}
+
 /// Where the pointer is while a colour is being picked: x above, y below.
 static AT: AtomicI64 = AtomicI64::new(0);
 static STATE: AtomicU8 = AtomicU8::new(IDLE);
+/// The thread with the hooks, to end it from another one.
+static HOOKS: AtomicU32 = AtomicU32::new(0);
 const IDLE: u8 = 0;
 const LOOKING: u8 = 1;
 const TAKEN: u8 = 2;
@@ -73,24 +90,38 @@ unsafe extern "system" fn keys(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     }
 }
 
-/// Follow the pointer until a click, Esc or the right button.
+/// Follow the pointer until a click, Esc or the right button. Asked for once more, it stops as well.
 pub fn colour(link: &Link) {
     if STATE.compare_exchange(IDLE, LOOKING, SeqCst, SeqCst).is_err() {
+        if STATE.compare_exchange(LOOKING, DROPPED, SeqCst, SeqCst).is_ok() {
+            let hooks = HOOKS.load(SeqCst);
+            if hooks != 0 {
+                let _ = unsafe { PostThreadMessageW(hooks, WM_QUIT, WPARAM(0), LPARAM(0)) };
+            }
+        }
         return;
     }
     let (x, y) = smooth_platform::util::cursor();
     AT.store((x as i64) << 32 | y as u32 as i64, SeqCst);
     smooth_platform::util::thread("colour hook", || unsafe {
         let hooks = [SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), None, 0), SetWindowsHookExW(WH_KEYBOARD_LL, Some(keys), None, 0)];
+        let me = GetCurrentThreadId();
+        HOOKS.store(me, SeqCst);
         if hooks.iter().all(|h| h.is_ok()) {
             let mut m = MSG::default();
-            while GetMessageW(&mut m, None, 0, 0).as_bool() {}
+            // It may have been stopped before there was anybody to tell.
+            while STATE.load(SeqCst) == LOOKING {
+                if !GetMessageW(&mut m, None, 0, 0).as_bool() {
+                    break;
+                }
+            }
         } else {
             STATE.store(DROPPED, SeqCst);
         }
         for h in hooks.into_iter().flatten() {
             let _ = UnhookWindowsHookEx(h);
         }
+        let _ = HOOKS.compare_exchange(me, 0, SeqCst, SeqCst);
     });
     let link = link.clone();
     smooth_platform::util::thread("colour", move || {

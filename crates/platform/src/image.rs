@@ -125,6 +125,15 @@ pub fn decode(bytes: &[u8], max: u32) -> Result<Pixels> {
         copy_out(&f, &d.GetFrame(0)?.cast()?, max)
     }
 }
+/// How large a picture file is, without reading all of it.
+pub fn size(path: &str) -> Result<(u32, u32)> {
+    unsafe {
+        let d = wic()?.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        let (mut w, mut h) = (0, 0);
+        d.GetFrame(0)?.GetSize(&mut w, &mut h)?;
+        Ok((w, h))
+    }
+}
 pub fn save_png(path: &std::path::Path, p: &Pixels) -> Result<()> {
     unsafe {
         let f = wic()?;

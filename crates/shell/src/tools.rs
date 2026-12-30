@@ -98,6 +98,7 @@ fn found(title: &str, sub: &str, glyph: char, line: &str, score: i32) -> Hit {
     if !is_address(line) {
         h.more = vec![(g::SHIELD, tr("Run as administrator"), Act::Run(line.into(), true))];
     }
+    h.key = format!("tool:{line}");
     h
 }
 /// The tools a query means, then the query itself where the Run window would understand it.

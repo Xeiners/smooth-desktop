@@ -1,50 +1,79 @@
 //! What was copied: keeping it, choosing from it, putting it where the user was writing, and offering
-//! a screenshot in the pill.
+//! a screenshot at the end of the bar.
 use crate::app::{file, App, Tick};
-use crate::icons::BIG;
+use crate::icons::{BIG, FULL};
 use crate::jobs::Copied;
 use crate::overlay::Slot;
 use crate::state::*;
 use crate::surface::Place;
 use crate::take::{self, Load};
-use crate::ui::Ui;
+use crate::ui::{g, Ui};
 use crate::views::{clips, topic};
 use crate::win;
 use smooth_compose::Bitmap;
+use smooth_core::color::Color;
 use smooth_core::config::Island;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::rect;
-use smooth_core::stash::{is_shot, Picture, Sort, StashKind};
+use smooth_core::stash::{is_shot, Picture, Sort, StashItem, StashKind};
 use smooth_platform::image::Pixels;
 use smooth_platform::{apps, clipboard, keys, util, wins};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
+/// A thing, and the file that says how it looked.
+type Content = (StashKind, Option<String>);
+
 /// On its way to where the user was writing.
 pub struct Pasting {
-    what: Option<StashKind>,
+    what: Option<Content>,
     to: isize,
     since: Instant,
     /// Since when that window has the keyboard.
     there: Option<Instant>,
 }
-/// On the pointer, on its way into another program.
-pub struct Taking {
-    id: u64,
-    /// What hangs on the pointer, and how large.
-    look: Rc<Bitmap>,
+/// What hangs on the pointer. It leans back from the way it goes.
+pub struct Hanging {
+    pub look: Rc<Bitmap>,
     pub size: (f32, f32),
-    /// The picture itself, if it is one.
-    face: Option<Rc<Bitmap>>,
+    /// The place in it that the pointer has it by.
+    pub grip: (f32, f32),
     pub at: (i32, i32),
     when: Instant,
     /// How fast it goes to the right, in pixels a second, and how far it leans for that.
     speed: f32,
-    lean: f32,
+    pub lean: f32,
 }
-/// A picture that is about to fly into the pill, and from where.
+impl Hanging {
+    pub fn new(look: Rc<Bitmap>, size: (f32, f32), grip: (f32, f32), at: (i32, i32)) -> Hanging {
+        Hanging { look, size, grip, at, when: Instant::now(), speed: 0.0, lean: 0.0 }
+    }
+    /// `most`: how many degrees it may lean.
+    pub fn go(&mut self, at: (i32, i32), most: f32) {
+        let secs = self.when.elapsed().as_secs_f32().max(0.001);
+        // Smoothed over some 50 ms, because single steps of a mouse say little.
+        self.speed += ((at.0 - self.at.0) as f32 / secs - self.speed) * (secs / 0.05).min(1.0);
+        let lean = (self.speed * -0.006).clamp(-most, most);
+        // Small differences are not worth a new start of the spring.
+        if (lean - self.lean).abs() > 1.0 {
+            self.lean = lean;
+        }
+        (self.at, self.when) = (at, Instant::now());
+    }
+    pub fn rest(&mut self) {
+        (self.speed, self.lean) = (0.0, 0.0);
+    }
+}
+/// On the pointer, on its way into another program.
+pub struct Taking {
+    id: u64,
+    /// The picture itself, if it is one.
+    face: Option<Rc<Bitmap>>,
+    pub on: Hanging,
+}
+/// A picture that is about to fly into its island, and from where.
 pub struct Flight {
     pub picture: Rc<Bitmap>,
     pub at: (i32, i32),
@@ -59,17 +88,33 @@ const AGAIN: Duration = Duration::from_secs(5);
 const SNIPPING: &str = "Microsoft.ScreenSketch_";
 /// How many large pictures stay in memory while the list is open.
 const LARGE: usize = 12;
+/// How long the bar tells that something was copied.
+const TOLD: u64 = 1800;
+
+/// What to say when this was copied: its sign or its colour, and the words.
+fn told(i: &StashItem) -> (char, Option<Color>, &'static str) {
+    match &i.kind {
+        StashKind::Text(_) if i.link().is_some() => (g::LINK, None, tr("Link copied")),
+        StashKind::Text(_) => match i.color() {
+            Some(c) => (g::PICKER, Some(c), tr("Colour copied")),
+            None => (g::TEXT, None, tr("Text copied")),
+        },
+        StashKind::Image(_) => (g::PICTURE, None, tr("Picture copied")),
+        StashKind::Files(f) => (g::FILE, None, if f.len() > 1 { tr("Files copied") } else { tr("File copied") }),
+        StashKind::Code { .. } => (g::KEY, None, tr("Copied")),
+    }
+}
 
 impl App {
     /// Something was copied somewhere.
     pub fn copied(&mut self, c: Copied) {
         // A code that was just offered is already there.
-        if let (StashKind::Text(t), Some(code)) = (&c.kind, &self.st.code) {
-            if *t == code.digits {
-                return;
+        let known = matches!((&c.kind, &self.st.code), (StashKind::Text(t), Some(code)) if *t == code.digits);
+        if known || !self.st.cfg.feeds.clipboard {
+            // Nor is there any need for its looks then.
+            if let Some(f) = c.rich.filter(|f| !self.st.stash.items.iter().any(|i| i.rich.as_ref() == Some(f))) {
+                let _ = std::fs::remove_file(f);
             }
-        }
-        if !self.st.cfg.feeds.clipboard {
             return;
         }
         let shot = c.picture.is_some_and(|p| p.shot);
@@ -83,17 +128,52 @@ impl App {
             }
         }
         self.keep_as(c.kind, c.picture);
+        let old = self.st.stash.dress(c.rich);
+        if !old.is_empty() {
+            self.forget_pictures(old);
+        }
         let Some(id) = self.st.stash.items.first().map(|i| i.id) else { return };
         if editing {
             self.sketch = Some(id);
-        } else if let Some(p) = c.small.filter(|_| shot) {
+        } else if !shot {
+            self.tell_newest();
+        } else if let Some(p) = c.small {
             self.offer(id, p);
+        }
+    }
+
+    /// Say something for a moment at the end of the bar, beside whatever the pill shows. `false`: nobody would see it. The bar does
+    /// not come out for this.
+    pub fn tell_beside(&mut self, glyph: char, color: Option<Color>, says: &'static str, act: Act, ms: u64) -> bool {
+        if !self.st.cfg.alerts.copies {
+            return false;
+        }
+        let turn = self.st.told.as_ref().map_or(0, |t| t.turn + 1);
+        self.st.told = Some(Told { glyph, color, says, act, until: Instant::now() + Duration::from_millis(ms), turn });
+        if !self.room_to_tell() {
+            self.st.told = None;
+        }
+        self.dirty |= topic::PILL;
+        self.st.told.is_some()
+    }
+    /// What is at the top of the list was just copied.
+    fn tell_newest(&mut self) -> Option<&'static str> {
+        let (glyph, color, says) = told(self.st.stash.items.first()?);
+        self.tell_beside(glyph, color, says, Act::Toggle(What::Clips), TOLD).then_some(says)
+    }
+    /// Somebody asked us to copy this, so there is an answer in any case. `detail` is for the pill, which has more room.
+    pub fn say_copied(&mut self, k: StashKind, detail: &str) {
+        let (glyph, color, says) = told(&StashItem { id: 0, at: 0, pinned: false, kind: k, picture: None, rich: None });
+        if self.tell_beside(glyph, color, says, Act::Toggle(What::Clips), TOLD) {
+            crate::uia::announce(self, says);
+        } else {
+            self.say(tr("Copied"), detail);
         }
     }
     pub fn keep(&mut self, k: StashKind) {
         self.keep_as(k, None);
     }
-    fn keep_as(&mut self, k: StashKind, p: Option<Picture>) {
+    pub fn keep_as(&mut self, k: StashKind, p: Option<Picture>) {
         let gone = self.st.stash.push(k, util::now(), p);
         self.forget_pictures(gone);
     }
@@ -106,6 +186,7 @@ impl App {
                 let mut icons = self.st.icons.borrow_mut();
                 icons.remove(&format!("preview:{p}"));
                 icons.remove(&format!("{BIG}{p}"));
+                icons.remove(&format!("{FULL}{p}"));
                 let _ = std::fs::remove_file(path);
                 // Its folder goes with it; one that is not empty stays by itself.
                 if let Some(dir) = path.parent().filter(|d| *d != ours) {
@@ -126,8 +207,18 @@ impl App {
     /// Large pictures come in one by one while somebody goes through the list.
     pub fn thin_out(&mut self) {
         let shot = self.st.shot.and_then(|s| Some(format!("{BIG}{}", self.st.stash.get(s.id)?.face()?)));
-        let open = matches!(self.panel(), Some(What::Clips | What::Shot));
+        let open = matches!(self.panel(), Some(What::Clips | What::Shot | What::Retouch(_)));
+        let talk = self.panel() == Some(&What::Zone);
         let mut icons = self.st.icons.borrow_mut();
+        // As large as they are, only the one that is being drawn on stays.
+        let drawn = self.st.touch.as_ref().and_then(|t| match &t.of {
+            Touched::Picture { path, .. } => Some(path),
+            _ => None,
+        });
+        icons.retain(|k, _| k.strip_prefix(FULL).is_none_or(|p| drawn.is_some_and(|d| d == p)));
+        if !talk {
+            icons.retain(|k, _| !k.starts_with(crate::icons::SENT));
+        }
         let n = icons.keys().filter(|k| k.starts_with(BIG)).count();
         if !open && n > 0 || n > LARGE {
             icons.retain(|k, _| !k.starts_with(BIG) || shot.as_ref() == Some(k));
@@ -176,7 +267,7 @@ impl App {
         }
     }
     /// The keyboard in the list; `false` when the key means nothing there.
-    pub fn clips_key(&mut self, k: VIRTUAL_KEY, ctrl: bool) -> bool {
+    pub fn clips_key(&mut self, k: VIRTUAL_KEY, ctrl: bool, shift: bool) -> bool {
         if self.panel() != Some(&What::Clips) || self.focus.is_some() || self.shown.menu.is_some() {
             return false;
         }
@@ -206,7 +297,9 @@ impl App {
                 let text = self.st.drafts.get(&Field::Clips);
                 let act = match k {
                     VK_RETURN if ctrl => Act::StashCopy(id),
+                    VK_RETURN if shift => Act::PastePlain(id),
                     VK_RETURN => Act::Paste(id),
+                    VK_E if ctrl => Act::Touch(id),
                     VK_P if ctrl => Act::StashPin(id),
                     // These belong to the text of the search as long as they can do something there.
                     VK_C if ctrl && text.is_none_or(|t| t.selected().is_empty()) => Act::StashCopy(id),
@@ -226,13 +319,16 @@ impl App {
     // Using it.
 
     /// Put it on the clipboard, if it is still there.
-    fn put(&mut self, k: &StashKind) -> bool {
+    fn put(&mut self, (k, rich): &Content) -> bool {
         // Automatic checks leave the user's clipboard alone.
         if self.run.hands_off {
             return true;
         }
         let clip = match k {
-            StashKind::Text(t) | StashKind::Code { code: t, .. } => Some(clipboard::Clip::Text(t.clone())),
+            StashKind::Text(t) | StashKind::Code { code: t, .. } => match rich.as_ref().and_then(|f| std::fs::read(f).ok()) {
+                Some(looks) => Some(clipboard::Clip::Rich(t.clone(), looks)),
+                None => Some(clipboard::Clip::Text(t.clone())),
+            },
             StashKind::Files(f) => Some(f.iter().filter(|f| std::path::Path::new(f).exists()).cloned().collect::<Vec<_>>()).filter(|f| !f.is_empty()).map(clipboard::Clip::Files),
             StashKind::Image(p) => std::fs::read(p).ok().map(clipboard::Clip::Png),
         };
@@ -244,35 +340,43 @@ impl App {
             }
         }
     }
+    fn content(&self, id: u64) -> Option<Content> {
+        self.st.stash.get(id).map(|i| (i.kind.clone(), i.rich.clone()))
+    }
     pub fn copy_item(&mut self, id: u64) {
-        let Some(k) = self.st.stash.get(id).map(|i| i.kind.clone()) else { return };
-        if self.put(&k) {
-            self.keep(k);
-            self.close(true);
-            self.say(tr("Copied"), "");
+        if let Some(c) = self.content(id) {
+            self.copy_content(c);
         }
     }
-    /// Copy it, go back to the window the user was in, and press Ctrl+V there.
-    pub fn paste(&mut self, id: u64) {
-        let Some(k) = self.st.stash.get(id).map(|i| i.kind.clone()) else { return };
+    fn copy_content(&mut self, c: Content) {
+        if self.put(&c) {
+            self.keep(c.0.clone());
+            self.close(true);
+            self.say_copied(c.0, "");
+        }
+    }
+    /// Copy it, go back to the window the user was in, and press Ctrl+V there. `plain`: only the words, whatever they looked like.
+    pub fn paste(&mut self, id: u64, plain: bool) {
+        let Some((k, rich)) = self.content(id) else { return };
+        let c = (k, rich.filter(|_| !plain));
         let to = self.before();
         // Windows does not pass keys on to a program that may do more than we may.
         let blocked = to == 0 || !wins::exists(to) || wins::is_shell(wins::pid(util::hwnd(to))) || wins::elevated(wins::pid(util::hwnd(to))) && !wins::elevated(std::process::id());
         if blocked || self.run.hands_off {
-            return self.copy_item(id);
+            return self.copy_content(c);
         }
         // Moving up is for when nobody is looking any more.
         self.close(false);
-        self.keep(k.clone());
-        self.pasting = Some(Pasting { what: Some(k), to, since: Instant::now(), there: None });
+        self.keep(c.0.clone());
+        self.pasting = Some(Pasting { what: Some(c), to, since: Instant::now(), there: None });
         self.later(Tick::Paste, 0);
     }
     /// The next step on the way. It waits for the keys that chose it to be released: an Enter that is
     /// still down would repeat in the other window, and in a chat that sends the message.
     pub fn go_on_pasting(&mut self) {
         let Some(mut p) = self.pasting.take() else { return };
-        if let Some(k) = p.what.take() {
-            if !self.put(&k) {
+        if let Some(c) = p.what.take() {
+            if !self.put(&c) {
                 return;
             }
             wins::activate(p.to);
@@ -299,6 +403,8 @@ impl App {
             return;
         }
         let Some(path) = self.st.stash.get(id).and_then(|i| i.face()).map(str::to_string) else { return };
+        // Windows may have forgotten what we asked for, or was asked before there was anything to ask about.
+        self.hush();
         let now = Instant::now();
         if !self.shots.accept(id, now) {
             return;
@@ -310,7 +416,7 @@ impl App {
             self.st.toast = None;
         }
         // The old one makes room.
-        if self.panel() == Some(&What::Shot) {
+        if matches!(self.panel(), Some(What::Shot | What::Retouch(true))) {
             self.close(false);
         }
         let away = !self.motion.flight().is_zero();
@@ -319,7 +425,7 @@ impl App {
         self.flight = away.then(|| Flight { picture: b, at: self.pointer(), width: 230.0, fresh: true });
         self.dirty |= topic::PILL | topic::NOTES;
     }
-    /// The pill knows where the picture goes, so off it flies.
+    /// The island knows where the picture goes, so off it flies.
     pub fn take_off(&mut self) {
         let Some(f) = self.flight.take() else { return };
         let m = util::monitor_at(f.at.0, f.at.1);
@@ -334,7 +440,7 @@ impl App {
         self.dirty |= topic::PILL;
         for screen in &mut self.screens {
             if screen.end_flight() {
-                screen.land(Island::Pill, self.motion);
+                screen.land(Island::Shot, self.motion);
             }
         }
     }
@@ -351,7 +457,7 @@ impl App {
     pub fn shot_expires(&mut self) {
         let now = Instant::now();
         let Some(s) = self.st.shot.filter(|s| s.until <= now) else { return };
-        let looking = self.panel() == Some(&What::Shot) || self.taking.is_some() || matches!(self.hover, Some((_, Slot::Bar(Island::Pill), _)));
+        let looking = matches!(self.panel(), Some(What::Shot | What::Retouch(true))) || self.taking.is_some() || matches!(self.hover, Some((_, Slot::Bar(Island::Shot), _)));
         if looking {
             self.st.shot = Some(Shot { until: now + LINGER, ..s });
         } else {
@@ -361,19 +467,31 @@ impl App {
     pub fn drop_shot(&mut self) {
         if self.st.shot.take().is_some() {
             self.stop_flight();
-            if self.panel() == Some(&What::Shot) {
+            if matches!(self.panel(), Some(What::Shot | What::Retouch(true))) {
                 self.close(false);
             }
             self.dirty |= topic::PILL | topic::NOTES;
             self.thin_out();
         }
     }
-    /// Is this the Snipping Tool telling what the pill already shows?
+    /// While we show screenshots ourselves, Windows does not need to. Elsewhere its banner is back.
+    pub fn hush(&self) {
+        if self.run.trial || self.run.hands_off {
+            return;
+        }
+        if self.st.cfg.alerts.shots && self.st.cfg.feeds.clipboard && !self.game && !self.off() {
+            crate::banner::take();
+        } else {
+            crate::banner::give();
+        }
+    }
+    /// Is this the Snipping Tool telling what we already show?
     pub fn told_by_shot(&self, aumid: &str) -> bool {
         aumid.starts_with(SNIPPING) && self.shots.recent(Instant::now())
     }
     pub fn draw_on(&mut self, path: String) {
         self.expect();
+        self.st.touch = None;
         self.close(false);
         self.drop_shot();
         util::thread("edit", move || {
@@ -424,13 +542,15 @@ impl App {
         win::capture(None);
         // Back to the program the user came from, which is often where it goes.
         self.close(true);
-        // It is on the pointer now, and no longer in the pill.
+        // It is on the pointer now, and no longer on the bar.
         if let Some(s) = self.st.shot.as_mut().filter(|s| s.id == id) {
             s.away = true;
             self.stop_flight();
             self.dirty |= topic::PILL;
         }
-        self.taking = Some(Taking { id, look: Bitmap::new(pw, ph, bgra), size: (w, h), face, at: self.pointer(), when: Instant::now(), speed: 0.0, lean: 0.0 });
+        // By its lower part, so that the place it goes to can be seen.
+        let grip = (w / 2.0, h * 0.86);
+        self.taking = Some(Taking { id, face, on: Hanging::new(Bitmap::new(pw, ph, bgra), (w, h), grip, self.pointer()) });
         self.aside();
         self.hang();
         if self.run.hands_off || !take::start(&self.link, load) {
@@ -439,18 +559,10 @@ impl App {
     }
     /// The pointer goes somewhere with it.
     pub fn drag_on(&mut self) {
-        let (at, calm) = (self.pointer(), self.motion.flight().is_zero());
-        let Some(t) = self.taking.as_mut().filter(|t| t.at != at) else { return };
-        let secs = t.when.elapsed().as_secs_f32().max(0.001);
-        // Smoothed over some 50 ms, because single steps of a mouse say little.
-        t.speed += ((at.0 - t.at.0) as f32 / secs - t.speed) * (secs / 0.05).min(1.0);
-        let lean = if calm { 0.0 } else { (t.speed * -0.006).clamp(-10.0, 10.0) };
-        // Small differences are not worth a new start of the spring.
-        if (lean - t.lean).abs() > 1.0 {
-            t.lean = lean;
-        }
+        let (at, most) = (self.pointer(), if self.motion.flight().is_zero() { 0.0 } else { 10.0 });
+        let Some(t) = self.taking.as_mut().map(|t| &mut t.on).filter(|t| t.at != at) else { return };
         let other = util::monitor_at(at.0, at.1) != util::monitor_at(t.at.0, t.at.1);
-        (t.at, t.when) = (at, Instant::now());
+        t.go(at, most);
         self.later(Tick::Level, 70);
         if other {
             self.aside();
@@ -459,15 +571,14 @@ impl App {
     }
     /// The pointer has stopped.
     pub fn level(&mut self) {
-        if let Some(t) = &mut self.taking {
-            (t.speed, t.lean) = (0.0, 0.0);
-            self.hang();
-        }
+        self.taking.iter_mut().map(|t| &mut t.on).chain(self.guest.iter_mut().filter_map(|g| g.on.as_mut())).for_each(Hanging::rest);
+        self.hang();
     }
-    fn hang(&mut self) {
-        let Some(t) = &self.taking else { return };
+    /// Nothing comes in while something goes out, so there is only one of them.
+    pub fn hang(&mut self) {
+        let Some(t) = self.taking.as_ref().map(|t| &t.on).or(self.guest.as_ref().and_then(|g| g.on.as_ref())) else { return };
         for s in &mut self.screens {
-            let _ = s.hold(self.motion, &t.look, t.size, t.at, t.lean);
+            let _ = s.hold(self.motion, t);
         }
     }
     /// It was let go of, over a program that took it or not.
@@ -475,7 +586,7 @@ impl App {
         let Some(t) = self.taking.take() else { return };
         self.cancel(Tick::Level);
         let shot = self.st.shot.filter(|s| s.id == t.id);
-        // A screenshot nobody wanted returns to the pill.
+        // A screenshot nobody wanted returns to its place.
         let back = t.face.filter(|_| shot.is_some() && !yes && !self.motion.flight().is_zero());
         for s in &mut self.screens {
             s.let_go(self.motion, back.is_none());
@@ -485,7 +596,7 @@ impl App {
                 self.drop_shot();
             } else {
                 self.st.shot = Some(Shot { until: Instant::now() + AGAIN, away: back.is_some(), ..s });
-                self.flight = back.map(|picture| Flight { picture, at: self.pointer(), width: t.size.0, fresh: false });
+                self.flight = back.map(|picture| Flight { picture, at: self.pointer(), width: t.on.size.0, fresh: false });
                 self.dirty |= topic::PILL | topic::NOTES;
             }
         }

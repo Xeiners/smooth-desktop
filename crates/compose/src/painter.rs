@@ -1,6 +1,7 @@
 //! A small vocabulary for drawing interface: rounded boxes, text, icons, rings, charts.
 //! All coordinates are device-independent pixels.
 use crate::gfx::Gfx;
+use crate::written::Written;
 use smooth_shapes::color::Color;
 use smooth_shapes::{rect, Rect};
 use std::cell::RefCell;
@@ -132,7 +133,7 @@ impl Shared {
             Ok(f)
         }
     }
-    fn layout(&self, text: &str, size: f32, weight: u16, wrap: Option<f32>) -> Result<IDWriteTextLayout> {
+    pub(crate) fn layout(&self, text: &str, size: f32, weight: u16, wrap: Option<f32>) -> Result<IDWriteTextLayout> {
         unsafe {
             let f = self.format(size, weight, Align::Left, wrap.is_some(), false)?;
             let l = self.dwrite.CreateTextLayout(&text.encode_utf16().collect::<Vec<_>>(), &f, wrap.unwrap_or(1e5), 1e5)?;
@@ -286,6 +287,20 @@ impl<'a> Painter<'a> {
             unsafe { self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: q, radiusY: q }, &b) }
         }
     }
+    /// Round light on a rounded place, or on its edge only, as wide as `line`.
+    pub fn shine(&self, a: Rect, radius: f32, at: (f32, f32), reach: f32, stops: &[(f32, Color)], line: Option<f32>) {
+        let s: Vec<_> = stops.iter().map(|s| D2D1_GRADIENT_STOP { position: s.0, color: c(s.1) }).collect();
+        let about = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center: v2(at.0, at.1), gradientOriginOffset: v2(0.0, 0.0), radiusX: reach, radiusY: reach };
+        let round = |a: Rect, q: f32| D2D1_ROUNDED_RECT { rect: r(a), radiusX: q, radiusY: q };
+        unsafe {
+            let Ok(stops) = self.dc.cast::<ID2D1RenderTarget>().and_then(|t| t.CreateGradientStopCollection(&s, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)) else { return };
+            let Ok(b) = self.dc.CreateRadialGradientBrush(&about, None, &stops) else { return };
+            match line {
+                Some(w) => self.dc.DrawRoundedRectangle(&round(a.inset(w / 2.0, w / 2.0), radius - w / 2.0), &b, w, None),
+                None => self.dc.FillRoundedRectangle(&round(a, radius), &b),
+            }
+        }
+    }
     pub fn stroke(&self, a: Rect, radius: f32, width: f32, col: Color) {
         let a = a.inset(width / 2.0, width / 2.0);
         let q = (radius - width / 2.0).max(0.0).min(a.w / 2.0).min(a.h / 2.0);
@@ -296,6 +311,18 @@ impl<'a> Painter<'a> {
     pub fn circle(&self, x: f32, y: f32, radius: f32, col: Color) {
         if let Some(b) = self.brush(col) {
             unsafe { self.dc.FillEllipse(&D2D1_ELLIPSE { point: v2(x, y), radiusX: radius, radiusY: radius }, &b) }
+        }
+    }
+    /// The line of an ellipse that is turned by `turn` around its middle.
+    #[allow(clippy::too_many_arguments)]
+    pub fn orbit(&self, x: f32, y: f32, (rx, ry): (f32, f32), turn: f32, width: f32, col: Color) {
+        let Some(b) = self.brush(col) else { return };
+        let ((sin, cos), k) = (turn.sin_cos(), self.scale);
+        let turned = Matrix3x2 { M11: cos * k, M12: sin * k, M21: -sin * k, M22: cos * k, M31: self.base.M31 + x * k, M32: self.base.M32 + y * k };
+        unsafe {
+            self.dc.SetTransform(&turned);
+            self.dc.DrawEllipse(&D2D1_ELLIPSE { point: v2(0.0, 0.0), radiusX: rx, radiusY: ry }, &b, width, None);
+            self.dc.SetTransform(&self.base);
         }
     }
     /// A small cross. The one of the icon font lands between pixels when it is this small, and looks crooked.
@@ -402,6 +429,10 @@ impl<'a> Painter<'a> {
     }
     /// One line, vertically centred in `a`, ending with an ellipsis when it does not fit.
     pub fn text(&self, s: &str, a: Rect, t: TextStyle) {
+        self.text_lit(s, a, t, &[], t.color);
+    }
+    /// The same with some of its characters, given as ranges of them, in another colour.
+    pub fn text_lit(&self, s: &str, a: Rect, t: TextStyle, lit: &[(usize, usize)], bright: Color) {
         if let Some(cut) = self.gfx.shared.cut.borrow_mut().as_mut() {
             let (w, h) = self.gfx.shared.measure(s, t.size, t.weight, t.wrap.then_some(a.w));
             if a.w > 0.0 && if t.wrap { h > a.h + 0.5 } else { w > a.w + 0.5 } {
@@ -418,6 +449,12 @@ impl<'a> Painter<'a> {
             let utf: Vec<u16> = s.encode_utf16().collect();
             let Ok(l) = sh.dwrite.CreateTextLayout(&utf, &f, a.w, a.h) else { return };
             let _ = l.SetTypography(&sh.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: utf.len() as u32 });
+            if let Some(b) = self.brush(bright).filter(|_| !lit.is_empty()) {
+                let unit = |n: usize| s.chars().take(n).map(char::len_utf16).sum::<usize>() as u32;
+                for (from, to) in lit {
+                    let _ = l.SetDrawingEffect(&b, DWRITE_TEXT_RANGE { startPosition: unit(*from), length: unit(*to) - unit(*from) });
+                }
+            }
             self.dc.DrawTextLayout(v2(a.x, a.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
     }
@@ -539,6 +576,43 @@ impl<'a> Painter<'a> {
         let k = (a.w / b.w as f32).min(a.h / b.h as f32);
         let to = r(a.center(b.w as f32 * k, b.h as f32 * k));
         unsafe { self.dc.DrawBitmap(&img, Some(&to), opacity, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None) }
+    }
+    /// What of an image is seen in `a` when `by` leads its points there: how far a step to the right goes, one down, and where
+    /// both begin. `size`: how large the image counts as, whatever it has in memory.
+    pub fn image_by(&self, b: &Bitmap, size: (f32, f32), by: [f32; 6], a: Rect, radius: f32) {
+        let Some(img) = self.upload(b) else { return };
+        let (x, y) = (size.0 / b.w as f32, size.1 / b.h as f32);
+        let m = Matrix3x2 { M11: by[0] * x, M12: by[1] * x, M21: by[2] * y, M22: by[3] * y, M31: by[4], M32: by[5] };
+        unsafe {
+            let props = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
+            if let Ok(br) = self.dc.CreateBitmapBrush(&img, Some(&props), Some(&D2D1_BRUSH_PROPERTIES { opacity: 1.0, transform: m })) {
+                self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: radius, radiusY: radius }, &br);
+            }
+        }
+    }
+    /// A line through these points, round at its ends. A single one is a dot.
+    pub fn line(&self, points: &[(f32, f32)], width: f32, col: Color) {
+        let Some((first, rest)) = points.split_first() else { return };
+        if rest.is_empty() {
+            return self.circle(first.0, first.1, width / 2.0, col);
+        }
+        let g = self.path(|s| unsafe {
+            s.BeginFigure(v2(first.0, first.1), D2D1_FIGURE_BEGIN_HOLLOW);
+            s.AddLines(&rest.iter().map(|p| v2(p.0, p.1)).collect::<Vec<_>>());
+            s.EndFigure(D2D1_FIGURE_END_OPEN);
+        });
+        if let (Some(g), Some(b)) = (g, self.brush(col)) {
+            unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.round) }
+        }
+    }
+    /// A text that somebody writes in, with its upper left corner at `at`.
+    pub fn written(&self, w: &Written, at: (f32, f32), col: Color) {
+        let Some(b) = self.brush(col) else { return };
+        for p in &w.parts {
+            if self.sees(rect(at.0, at.1 + p.y, 1.0, p.h)) {
+                unsafe { self.dc.DrawTextLayout(v2(at.0, at.1 + p.y), &p.layout, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT) }
+            }
+        }
     }
     /// Draw inside `r` as if it were a painter of its own.
     pub fn inner(&mut self, r: Rect, draw: impl FnOnce(&mut Painter)) {

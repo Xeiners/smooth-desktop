@@ -1,5 +1,87 @@
 # Changes
 
+## Next
+
+### New
+
+- The Drop Zone. Drag files onto the pill, and it opens three places to let go of them: into a link, to your phone, or into the stash as before. Its button in the
+  home panel is next to the to-dos and the notifications, and it is in the search and in the menus of files. The switch is "Drop Zone" under Settings → Files.
+- What you drag onto the bar stays in sight on the pointer, as a small card with its picture, its name and its size; several files are a small stack. Soft light in the
+  colour of your theme follows the pointer over the places, and the one that will take it lights up. An open page of the Drop Zone does the same.
+- An encrypted link for files and folders of up to 2.5 GB together. They are encrypted on this computer and go to [Send](https://send.vis.ee); only the link opens
+  them. It is copied as soon as it is ready and works for an hour, twelve hours, a day or three. A small bubble beside the pill shows how far the upload is
+  and how fast it goes, while the pill keeps showing your music. It waits out a lost network.
+- A talk with a phone on the same Wi-Fi: scan the QR code, and send messages, links, pictures and files both ways. There is no app to install and nothing goes over the
+  internet. Files from the phone stay only if you say so. It closes by itself when nobody is there.
+- The quick search (Alt+Space) comes out of the pill like a drop and goes back into it. The line stands on the pill, and what is found stacks up above it, the
+  best answer next to the line. With the bar at the top it hangs down instead. Nothing opens in the middle of the screen any more.
+- Win+Ctrl+← and → go to the next desktop while the bar stays where it is: the windows and the wallpaper slide by below it, gently. Windows covers the whole screen
+  for that. A swipe with three or four fingers on the touchpad does the same if it went to other desktops before; the desktops no longer follow the fingers then.
+  Both have a switch under Settings → Windows and desktops, and the touchpad is as it was when Smooth Desktop ends.
+- Ctrl+Shift+C picks a colour from the screen in any program and copies it, and the same keys or Esc stop it. Other keys can be chosen, or none, under
+  Settings → Clipboard.
+- What you copied can be changed before you paste it, in the place of the list. On a picture: a pencil in five colours, crop, rotate, mirror and undo. A text is
+  simply written in. The original stays in the list, and what you made of it is a new item, also when you click somewhere else in the middle of it. The pencil on the
+  preview, Ctrl+E or a click on the preview opens it, and so does "Draw on it" on a screenshot. Paint is still in the menu of a right click.
+- A copied text keeps its bold letters, links and tables when you paste it from the list. Shift+Enter, the button under the preview or the menu paste only the words.
+- A small bubble at the end of the bar says "Text copied" or what else it was, and shows the colour if it was one. The pill goes on with your music and nothing moves
+  for it. A click on it opens the list. The switch is "Confirm every copy" under Settings → Clipboard.
+- A picture from the list can be saved in your pictures with one click, or Ctrl+S while you draw on it. They are in a folder "Smooth Desktop" there.
+- Colours are recognised as `rgb(47, 124, 246)` too, and copied as that or as `#2f7cf6`, whichever you need.
+- The keys that open the list are yours to choose under Settings → Clipboard, and how much it remembers: 25, 50, 150 or 500 things.
+- The quick search keeps its height while you type, and a list you have scrolled stays where it is.
+- Pull the edges or corners of the quick search to make it larger or smaller, or choose the width and the number of results under Settings → Start and search.
+  It shows nine results at once.
+- The keys that open the quick search are yours to choose: click them under Settings → Shortcuts, or Start and search, and press others. Keys that are needed for
+  something else, such as Ctrl+C, are turned down.
+- `code` lists the latest projects of VS Code, each as a small folder in the colour of its language, and `code` with a few letters narrows them down.
+  Projects are also found by their name alone.
+- More can be done with what is found, in Start as well. Ctrl+Enter shows it in its folder, Shift+Enter runs it as administrator, Ctrl+C copies its path or the
+  result. A right click has open with, copy, delete, properties and the whole menu of the explorer. The keys that work are shown.
+- What you choose often comes up first. The letters you typed are lit in the names.
+- More pages of the Windows settings can be found, and the Recycle Bin can be emptied from the search.
+- Lyrics that follow the music, for any player Windows knows about: in the pill, or in a small island of their own that can be dragged anywhere on the main
+  screen. They are off until you choose under Settings → Music and sound. The size of the letters and the width are up to you. The words come from LRCLIB.
+- All the words of the song beside the home panel. They follow the music, the wheel reads ahead, and a click on a line goes there in the song. They stay
+  where they are when you go on to the Drop Zone.
+- The player in the home panel has a new look: it stands on its own cover, out of focus, with a larger picture and larger letters, and a long title passes
+  by instead of being cut. The colours drift slowly while the music plays, the picture steps back when it pauses, and the next song fades in over the last.
+  "Colour from the album cover" under Settings → Music and sound turns it into a plain card.
+- When several programs play something, the card of the next one looks out behind the player in the home panel, in the colours of its own cover. Click it, and the two
+  change places: the one in front goes behind, and the other one comes to the front.
+- Two small buttons in the player, white while they are on: one switches the lyrics off everywhere and brings them back where they were, the other shows or hides all the words beside
+  the panel. That one is also "All the words of a song" under Settings → Music and sound. Until you use it they are there if the bar shows lyrics.
+- The quick settings are yours to arrange. The pencil at the bottom opens the page for it: drag the tiles, large or small, or click to add one and take
+  one out. A right click on any tile does the same. Whole parts move too, by their name: large tiles, small tiles, brightness and volume, and the icons in
+  the background. Brightness and volume are now below the tiles.
+- New tiles, as in the quick settings of Windows: mobile hotspot with the devices on it, airplane mode, live captions, nearby sharing, project and VPN.
+  The night light now switches right there and no longer opens a page of Windows.
+- The volume of an app goes up to 300 %, for the video that is too quiet even at full volume. It is off until you switch it on with "Up to 300%" in the
+  volume mixer, or under Settings → Music and sound. Then drag the slider of an app beyond the mark, which stands for 100 %. Peaks are held back in time, so it gets
+  louder without crackling. It is remembered for each app, also while it is switched off. Needs Windows 11.
+- A card in the pill when headphones or earbuds connect, with their name and their battery, and a short one when they go. The switch is "Headphones"
+  under Settings → Music and sound.
+
+### Better
+
+- The settings are in new order. Every page is about one thing and has all that belongs to it, so the clipboard, music and sound, files, and windows and desktops
+  have pages of their own. What had one row for its switch and another for its keys has both side by side. Rows that belong together lie on one card, what is on the bar and
+  on the home panel is ticked in a small grid, and rows that would do nothing are not there. All that you have chosen stays as it is.
+- Start comes out of its own button like a drop, instead of taking the place of the pill. It is narrower, keeps its size while you type, and nothing on the bar moves: another
+  click on the button closes it. The pinned apps lie next to the bar, right above the pointer.
+- There is one search. Its line floats over Start, the same as the one of the quick search, and what is found takes the place of the apps below it.
+- The pill stays where it is, with the song or whatever goes on, when you open the home panel, the clipboard or the Drop Zone. They come out of it, and another click on it closes them.
+- "Floating panels" is now "Floating quick settings": these are the only ones that still take the place of their island.
+- Switches slide from one side to the other instead of jumping, and follow the pointer when it presses them.
+- Restart, shut down, sign out and emptying the Recycle Bin wait for a second Enter in the search.
+- In Start, Ctrl+Enter used to run an app as administrator. That is Shift+Enter now.
+- A screenshot waits in an island of its own at the right end of the bar, so the pill goes on showing the music. Windows no longer shows its banner for
+  it. The switch is "Screenshots" under Settings → Clipboard, and the banner comes back when Smooth Desktop ends.
+- The icons of programs in the background that you pinned no longer have an island of their own. They stand right beside the network, the volume and the battery.
+- Where Windows still slides the desktops itself, the bar moves along with them instead of being gone until they stand still.
+- One player that hangs no longer keeps the others from being shown.
+- A click on the clock in the bar does nothing any more. The home panel opens with the pill or Win+N.
+
 ## 1.0.0
 
 The first version of Smooth Desktop. It starts from Smooth 0.6.0 and the explorer and task manager of WinRust, and makes one program of them.

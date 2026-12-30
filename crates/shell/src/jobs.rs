@@ -5,7 +5,11 @@ use smooth_core::date::{self, Date};
 use smooth_core::feeds::{self, Town, Weather};
 use smooth_core::i18n::tr;
 use smooth_core::ics::{self, Event};
+use smooth_core::lyrics::Lyrics;
+use smooth_core::projects::Project;
 use smooth_core::removal::Remove;
+use smooth_core::song::{self, Song};
+use smooth_core::sketch::Sketch;
 use smooth_core::stash::{is_shot, Picture, StashKind};
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
@@ -21,11 +25,15 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 /// Everything that arrives from other threads.
 pub enum Msg {
     Key(os::keys::Key),
-    Track(Option<os::media::Track>),
+    Playing(os::media::Playing),
     Players(Vec<os::media::Player>),
     Levels([f32; os::audio::BANDS]),
+    /// The words of a song, or that it has none; an error if nobody answered.
+    Lyrics(Song, Result<Option<Arc<Lyrics>>, ()>),
     Sound(os::audio::Sound),
     Net(os::net::Net),
+    /// How the switches of Windows stand, and what it would not do.
+    Switches((os::switches::Switches, Option<os::switches::Refused>)),
     Screens(Vec<os::power::Screen>),
     Schemes((Option<os::power::Mode>, Vec<os::power::Plan>)),
     InUse(os::privacy::InUse),
@@ -57,6 +65,8 @@ pub enum Msg {
     Name(String, String),
     Recent(Vec<(String, String)>),
     Files(String, Vec<os::files::Hit>),
+    /// What VS Code had open lately; `None` without it.
+    Projects(Option<Vec<Project>>),
     Weather(Option<Weather>),
     Towns(Vec<Town>),
     Events(Vec<Event>),
@@ -67,8 +77,25 @@ pub enum Msg {
     Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
     Wallpapers(Vec<String>),
     ChosenIcon(String, String),
+    /// A picture was retouched and is a new one now, or that did not work. First which one it was.
+    Retouched(u64, Option<Copied>, crate::state::Then),
+    /// Where a picture was saved.
+    Saved(Option<String>),
+    /// How an upload goes on.
+    Upload(u64, crate::zone::Step),
+    /// Files were chosen, to go that way.
+    Chosen(crate::zone::Way, Vec<String>),
+    /// A phone can come in now, or why it cannot.
+    Shared(Result<os::share::Sharing, crate::zone::Trouble>),
+    Talk(os::share::News),
+    /// What came from a phone could not be put where it was to stay.
+    Undecided,
+    /// How much there is of what is being dragged here.
+    Weighed(crate::guest::Weight),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
+    /// Going to another desktop works now, or no longer does.
+    Desks,
 }
 
 /// A way back to the interface's thread, which it wakes up.
@@ -128,6 +155,8 @@ impl Loader {
 
 pub struct Copied {
     pub kind: StashKind,
+    /// The file that says how a text looked.
+    pub rich: Option<String>,
     pub picture: Option<Picture>,
     /// A small version of a screenshot, to show at once.
     pub small: Option<Pixels>,
@@ -149,12 +178,16 @@ pub fn clips(link: &Link) -> Sender<()> {
             }
             // Asked first: the program may be gone once its picture has been read.
             let from = os::clipboard::owner_program().unwrap_or_default();
-            let plain = |kind| Some(Copied { kind, picture: None, small: None });
+            let plain = |kind| Some(Copied { kind, rich: None, picture: None, small: None });
             let c = os::clipboard::read_changed(0, &mut sequence).and_then(|c| match c {
                 os::clipboard::Clip::Text(t) => plain(StashKind::Text(t)),
+                os::clipboard::Clip::Rich(t, looks) => {
+                    let rich = keep_looks(&t, &looks);
+                    plain(StashKind::Text(t)).map(|c| Copied { rich, ..c })
+                }
                 os::clipboard::Clip::Files(f) => plain(StashKind::Files(f)),
-                os::clipboard::Clip::Image(p) => keep_picture(&p, None, &from),
-                os::clipboard::Clip::Png(b) => keep_picture(&os::image::decode(&b, 0).ok()?, Some(&b), &from),
+                os::clipboard::Clip::Image(p) => keep_picture(&p, None, is_shot(&from, os::keys::since_snip())),
+                os::clipboard::Clip::Png(b) => keep_picture(&os::image::decode(&b, 0).ok()?, Some(&b), is_shot(&from, os::keys::since_snip())),
             });
             if let Some(c) = c {
                 link.send(Msg::Copied(c));
@@ -163,16 +196,57 @@ pub fn clips(link: &Link) -> Sender<()> {
     });
     tx
 }
+/// Another picture made of one in the list. Every pixel of it is touched, so nobody waits for that here.
+pub fn retouch(link: &Link, of: u64, path: String, sketch: Sketch, shot: bool, then: crate::state::Then) {
+    let link = link.clone();
+    thread("retouch", move || {
+        let made = os::image::load(&path, 0).ok().map(|p| sketch.finish(p.w, p.h, &p.bgra));
+        let made = made.and_then(|(w, h, bgra)| keep_picture(&Pixels { w, h, bgra }, None, shot));
+        link.send(Msg::Retouched(of, made, then));
+    });
+}
+/// Put a picture among those of the user, in a folder of ours.
+pub fn save_picture(link: &Link, path: String) {
+    let link = link.clone();
+    thread("save", move || {
+        let save = || {
+            let dir = os::apps::pictures()?.join(smooth_core::APP);
+            std::fs::create_dir_all(&dir).ok()?;
+            let name = std::path::Path::new(&path).file_name()?.to_string_lossy().into_owned();
+            let to = dir.join(smooth_core::share::free(&name, |n| dir.join(n).exists()));
+            std::fs::copy(&path, &to).ok()?;
+            Some(to.to_string_lossy().into_owned())
+        };
+        link.send(Msg::Saved(save()));
+    });
+}
+
+/// A quick sum that differs for different contents.
+fn sum(start: u64, b: &[u8]) -> u64 {
+    let step = |h: u64, v: u64| (h.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+    let (words, rest) = b.as_chunks::<8>();
+    rest.iter().fold(words.iter().fold(start, |h, c| step(h, u64::from_le_bytes(*c))), |h, c| step(h, *c as u64))
+}
+/// How a text looked goes into a file, as it may be a hundred times longer than the text itself.
+fn keep_looks(text: &str, looks: &[u8]) -> Option<String> {
+    let dir = data_dir().join("stash");
+    let path = dir.join(format!("text-{:016x}.html", sum(sum(looks.len() as u64, looks), text.as_bytes())));
+    if !path.exists() {
+        std::fs::create_dir_all(&dir).ok()?;
+        smooth_core::store::write_atomic(&path, looks).ok()?;
+    }
+    Some(path.to_string_lossy().into_owned())
+}
+
 /// The longer side of a picture that is looked at closely.
 pub const BIG: u32 = 720;
 /// Save a picture that was copied. It gets a name that says something wherever it is dragged to, in a
 /// folder of its own.
-fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
-    let shot = is_shot(from, os::keys::since_snip());
+fn keep_picture(p: &Pixels, png: Option<&[u8]>, shot: bool) -> Option<Copied> {
     let dir = data_dir().join("stash");
     // The same picture gets the same name, so copying it twice keeps it once.
-    let sum = p.bgra.as_chunks::<8>().0.iter().fold(p.w as u64 * 31 + p.h as u64, |h, c| (h.rotate_left(5) ^ u64::from_le_bytes(*c)).wrapping_mul(0x517c_c1b7_2722_0a95));
-    let own = dir.join(format!("{sum:016x}"));
+    // An odd pixel at the end does not count: names given by earlier versions would change.
+    let own = dir.join(format!("{:016x}", sum(p.w as u64 * 31 + p.h as u64, p.bgra.as_chunks::<8>().0.as_flattened())));
     // Versions before 0.4 had no folders.
     let old = own.with_extension("png");
     let there = || std::fs::read_dir(&own).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "png"));
@@ -191,6 +265,7 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
     };
     let k = (BIG as f32 / p.w.max(p.h) as f32).min(1.0);
     Some(Copied {
+        rich: None,
         picture: Some(Picture { w: p.w, h: p.h, bytes: path.metadata().map_or(0, |m| m.len()), shot }),
         small: shot.then(|| p.shrink((p.w as f32 * k) as u32, (p.h as f32 * k) as u32)),
         kind: StashKind::Image(path.to_string_lossy().into_owned()),
@@ -308,6 +383,10 @@ pub fn recent(link: &Link) {
     let link = link.clone();
     thread("recent", move || link.send(Msg::Recent(os::apps::recent(6))));
 }
+pub fn projects(link: &Link) {
+    let link = link.clone();
+    thread("projects", move || link.send(Msg::Projects(os::vscode::projects())));
+}
 pub fn wallpapers(link: &Link) {
     let link = link.clone();
     thread("wallpapers", move || link.send(Msg::Wallpapers(os::wallpaper::choices(60))));
@@ -318,7 +397,9 @@ pub fn files(link: &Link, query: String) {
     let link = link.clone();
     let turn = QUERY.fetch_add(1, SeqCst) + 1;
     thread("files", move || {
-        const MAX: usize = 8;
+        const MAX: usize = 24;
+        // With so many there is no need to trouble the index of Windows.
+        const ENOUGH: usize = 8;
         // Something else may be typed in the meantime.
         let current = || QUERY.load(SeqCst) == turn;
         if let Some(path) = os::files::typed_path(&query) {
@@ -330,10 +411,12 @@ pub fn files(link: &Link, query: String) {
         }
         // What is in memory first, then what only the index of Windows knows.
         let mut hits = os::files::quick(&query, MAX);
+        // The names may be some minutes old.
+        hits.retain(|h| std::fs::symlink_metadata(&h.path).is_ok());
         if !hits.is_empty() && current() {
             link.send(Msg::Files(query.clone(), hits.clone()));
         }
-        if hits.len() < MAX && current() {
+        if hits.len() < ENOUGH && current() {
             for h in os::files::search(&query, MAX).unwrap_or_default() {
                 if hits.len() < MAX && !hits.iter().any(|x| x.path.eq_ignore_ascii_case(&h.path)) {
                     hits.push(h);
@@ -343,7 +426,7 @@ pub fn files(link: &Link, query: String) {
                 link.send(Msg::Files(query.clone(), hits.clone()));
             }
         }
-        if hits.len() < MAX && current() {
+        if hits.len() < ENOUGH && current() {
             let more = os::files::elsewhere(&query, MAX - hits.len());
             if !more.is_empty() && current() {
                 hits.extend(more);
@@ -407,6 +490,46 @@ pub fn github(link: &Link, user: &str) {
     });
 }
 
+/// Look for the words of a song. Only the last one asked for counts.
+pub fn lyrics(link: &Link, song: Song) {
+    static TURN: AtomicU64 = AtomicU64::new(0);
+    let turn = TURN.fetch_add(1, SeqCst) + 1;
+    let link = link.clone();
+    thread("lyrics", move || {
+        os::util::low_priority();
+        if let Some(words) = words(&song, &|url| os::web::get(url), &|| TURN.load(SeqCst) == turn) {
+            link.send(Msg::Lyrics(song, words));
+        }
+    });
+}
+/// Ask in every way there is, one after another, until something surely fits. `None` when nobody waits any more.
+fn words(song: &Song, get: &dyn Fn(&str) -> windows::core::Result<String>, wanted: &dyn Fn() -> bool) -> Option<Result<Option<Arc<Lyrics>>, ()>> {
+    let readings = song::readings(song);
+    let (mut all, mut failed) = (Vec::<song::Found>::new(), 0);
+    for url in song::asks(song, &readings) {
+        if !wanted() {
+            return None;
+        }
+        match get(&url).map(|t| song::found(&t)) {
+            Ok(Some(more)) => {
+                for f in more {
+                    if !all.iter().any(|a| a.id == f.id) {
+                        all.push(f);
+                    }
+                }
+            }
+            Err(e) if os::web::missing(&e) => {}
+            _ => failed += 1,
+        }
+        if failed > 1 || song::best(song, &readings, &all).is_some_and(|b| b.1 >= song::SURE) {
+            break;
+        }
+    }
+    let best = song::best(song, &readings, &all).and_then(|b| Lyrics::parse(b.0.words.as_deref()?)).map(Arc::new);
+    // That it has none is only certain once all have answered.
+    Some(if best.is_none() && failed > 0 { Err(()) } else { Ok(best) })
+}
+
 pub fn agents(link: &Link) {
     let link = link.clone();
     thread("agents", move || {
@@ -441,4 +564,51 @@ pub fn choose_icon(link: &Link, id: String) {
             link.send(Msg::ChosenIcon(id, p));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use windows::core::{Error, HRESULT};
+
+    fn yellow() -> Song {
+        Song { title: "Yellow".into(), artist: "Coldplay".into(), album: "Parachutes".into(), seconds: 267.0, browser: false }
+    }
+    const SUNG: &str = r#"{"id":1,"trackName":"Yellow","artistName":"Coldplay","albumName":"Parachutes","duration":267,"syncedLyrics":"[00:33.00]Look at the stars"}"#;
+    fn missing() -> Error {
+        Error::from_hresult(HRESULT(0x8019_0194u32 as i32))
+    }
+    fn ask(get: impl Fn(&str) -> windows::core::Result<String>) -> (Result<bool, ()>, u32) {
+        let n = Cell::new(0);
+        let r = words(
+            &yellow(),
+            &|u| {
+                n.set(n.get() + 1);
+                get(u)
+            },
+            &|| true,
+        )
+        .unwrap();
+        (r.map(|w| w.is_some()), n.get())
+    }
+
+    #[test]
+    fn asking_ends_with_what_surely_fits() {
+        assert_eq!(ask(|_| Ok(SUNG.into())), (Ok(true), 1));
+        // Only the search knows it.
+        assert_eq!(ask(|u| if u.contains("/get?") { Err(missing()) } else { Ok(format!("[{SUNG}]")) }), (Ok(true), 2));
+    }
+    #[test]
+    fn a_song_without_words_is_not_the_same_as_no_answer() {
+        assert_eq!(ask(|_| Err(missing())), (Ok(false), 4));
+        assert_eq!(ask(|_| Ok("[]".into())), (Ok(false), 4));
+        assert_eq!(ask(|_| Err(Error::empty())), (Err(()), 2), "nobody is there: twice is enough");
+        let once = Cell::new(true);
+        assert_eq!(ask(|_| if once.replace(false) { Err(Error::empty()) } else { Ok("[]".into()) }), (Err(()), 4), "it may have been that one");
+    }
+    #[test]
+    fn nobody_waits_for_the_song_before() {
+        assert!(words(&yellow(), &|_| panic!(), &|| false).is_none());
+    }
 }

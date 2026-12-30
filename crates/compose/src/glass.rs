@@ -3,7 +3,7 @@
 //! The shape is five numbers in one property set. Springs run on those numbers inside the
 //! compositor, and everything else is an expression of them, so no part can lag behind another.
 use crate::gfx::Gfx;
-use smooth_motion::{Animated, Spring};
+use smooth_motion::{Animated, Drip, Spring};
 use smooth_shapes::color::{Color, Palette};
 use smooth_shapes::{rect, Rect};
 use std::cell::{Cell, RefCell};
@@ -82,6 +82,26 @@ impl GlassStyle {
     }
 }
 
+impl GlassStyle {
+    /// What is behind the glass, with a little more colour than it has: blurring washes it out.
+    pub(crate) fn behind(&self, gfx: &Gfx, p: &Palette) -> Result<CompositionBrush> {
+        let c = &gfx.compositor;
+        match &self.backdrop {
+            Backdrop::Live => {
+                if let Ok(behind) = c.CreateHostBackdropBrush() {
+                    let brush = gfx.effect(false, if p.dark { 1.55 } else { 1.35 }, h!("behind"))?;
+                    brush.SetSourceParameter(h!("behind"), &behind)?;
+                    brush.cast()
+                } else {
+                    c.CreateColorBrushWithColor(ui_color(p.solid))?.cast()
+                }
+            }
+            Backdrop::Wallpaper(b) => Ok(b.clone()),
+            Backdrop::Solid => c.CreateColorBrushWithColor(ui_color(p.solid))?.cast(),
+        }
+    }
+}
+
 fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32) -> Vec<u8> {
     let half = n as f32 / 2.0;
     let edge = half - reach;
@@ -140,6 +160,7 @@ pub struct Glass {
     /// Lies over the live backdrop while the glass is calm.
     still: SpriteVisual,
     calm: Cell<bool>,
+    steady: Cell<bool>,
     /// Around open live glass: see `wake`.
     halo: SpriteVisual,
     awake: Cell<bool>,
@@ -239,6 +260,7 @@ impl Glass {
             frost: RefCell::new(None),
             still,
             calm: Cell::new(false),
+            steady: Cell::new(false),
             halo,
             awake: Cell::new(false),
             live: Cell::new(false),
@@ -288,20 +310,7 @@ impl Glass {
             Ok(x)
         };
         let c = &self.gfx.compositor;
-        match &s.backdrop {
-            Backdrop::Live => {
-                if let Ok(behind) = c.CreateHostBackdropBrush() {
-                    // Raw blur washes colours out; put some life back.
-                    let brush = self.gfx.effect(false, if p.dark { 1.55 } else { 1.35 }, h!("behind"))?;
-                    brush.SetSourceParameter(h!("behind"), &behind)?;
-                    self.backdrop.SetBrush(&brush)?;
-                } else {
-                    self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?;
-                }
-            }
-            Backdrop::Wallpaper(b) => self.backdrop.SetBrush(b)?,
-            Backdrop::Solid => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?,
-        }
+        self.backdrop.SetBrush(&s.behind(&self.gfx, p)?)?;
         if let Some(f) = &*self.frost.borrow() {
             let live = matches!(s.backdrop, Backdrop::Live);
             if live {
@@ -321,6 +330,11 @@ impl Glass {
                 self.still.SetIsVisible(true)?;
             }
             None => self.still.SetIsVisible(false)?,
+        }
+        if self.steady.get() {
+            let there = s.still.is_some() && self.live.get();
+            self.backdrop.SetIsVisible(!there)?;
+            self.calm(there, Duration::ZERO, Duration::ZERO)?;
         }
         // The wallpaper is drawn as if the sprite were the whole screen.
         let expr = |e: &HSTRING| self.expr(e);
@@ -412,6 +426,32 @@ impl Glass {
         }
         Ok(())
     }
+    /// The same like a drop: every side has a spring of its own, and some set out later.
+    pub(crate) fn flow(&self, s: Shape, how: Drip) -> Result<()> {
+        let now = Instant::now();
+        let target = self.numbers(s);
+        let mut vals = self.values.borrow_mut();
+        // The middle, the edge that stays, the width, the height, the corners.
+        for (i, (after, spring)) in [how.spread, how.fall, how.spread, how.swell, how.swell].into_iter().enumerate() {
+            drive_after(&self.gfx.compositor, &self.props, NAMES[i], &mut vals[i], target[i], Some(spring), now, after)?;
+        }
+        Ok(())
+    }
+    /// The numbers of the shape, for formulas about it.
+    pub(crate) fn numbers_set(&self) -> CompositionPropertySet {
+        self.props.clone()
+    }
+    /// Its shadow alone comes or goes.
+    pub(crate) fn shade(&self, from: Option<f32>, to: f32, time: Duration, wait: Duration) -> Result<()> {
+        fade(&self.shadow, from, to, time, wait)
+    }
+    /// It is on its way out, and gone when it has got where it goes, and after `more`.
+    pub(crate) fn go_after(&self, more: Duration) -> Result<()> {
+        let now = Instant::now();
+        self.visible.set(false);
+        self.fade_until.set(Some(now + self.left(now) + more));
+        Ok(())
+    }
     /// The way still ahead of the point that `pin` ties content to.
     pub fn path(&self, now: Instant) -> crate::thumbs::Path {
         let v = self.values.borrow();
@@ -475,6 +515,11 @@ impl Glass {
             return Ok(());
         }
         fade(&self.still, None, if on { 1.0 } else { 0.0 }, time, delay)
+    }
+    /// For glass that stays over other windows: only the still picture, wherever there is one. What is live there would be
+    /// blurred anew with every frame in which something moves under it. Call it before `style`.
+    pub fn steady(&self) {
+        self.steady.set(true);
     }
     /// Have all of a live glass repainted for as long as a part of it changes, for the same reason.
     pub fn renew(&self, time: Duration) -> Result<()> {
@@ -605,6 +650,10 @@ impl Glass {
 
 /// Run one number on a spring in the compositor, starting from where it is and how fast it moves.
 pub fn drive(c: &Compositor, props: &CompositionPropertySet, name: &HSTRING, a: &mut Animated, target: f32, spring: Option<Spring>, now: Instant) -> Result<()> {
+    drive_after(c, props, name, a, target, spring, now, Duration::ZERO)
+}
+#[allow(clippy::too_many_arguments)]
+fn drive_after(c: &Compositor, props: &CompositionPropertySet, name: &HSTRING, a: &mut Animated, target: f32, spring: Option<Spring>, now: Instant, after: Duration) -> Result<()> {
     let from = a.value(now);
     let v = a.go(now, target, spring);
     match spring {
@@ -615,6 +664,11 @@ pub fn drive(c: &Compositor, props: &CompositionPropertySet, name: &HSTRING, a: 
             x.SetInitialValue(&single(from)?)?;
             x.SetInitialVelocity(v)?;
             x.SetFinalValue(&single(target)?)?;
+            if !after.is_zero() {
+                a.wait(after);
+                x.SetDelayTime(span(after))?;
+                x.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+            }
             props.StartAnimation(name, &x)
         }
         _ => {

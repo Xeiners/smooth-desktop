@@ -55,6 +55,9 @@ pub struct StashItem {
     pub kind: StashKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<Picture>,
+    /// A file in the stash folder with the same text as it looked where it was copied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rich: Option<String>,
 }
 
 /// A part of the list.
@@ -88,11 +91,10 @@ impl StashItem {
         let t = t.trim();
         ((t.starts_with("https://") || t.starts_with("http://")) && t.len() > 10 && !t.contains(char::is_whitespace)).then_some(t)
     }
-    /// The colour, when the text is `#rrggbb` and nothing else.
+    /// The colour, when the text is one and nothing else.
     pub fn color(&self) -> Option<Color> {
         let StashKind::Text(t) = &self.kind else { return None };
-        let t = t.trim();
-        (t.len() == 7 && t.starts_with('#')).then(|| Color::parse(t)).flatten()
+        Color::read(t)
     }
     /// The beginning of a text in one line.
     pub fn line(&self) -> String {
@@ -187,6 +189,9 @@ pub struct Stash {
     #[serde(serialize_with = "lasting")]
     pub items: Vec<StashItem>,
     next: u64,
+    /// How many are kept, apart from pictures and pinned ones; 0 for as many as usual.
+    #[serde(skip)]
+    most: usize,
 }
 
 /// Login codes are never written down, unless somebody pinned one.
@@ -195,9 +200,13 @@ fn lasting<S: Serializer>(items: &[StashItem], s: S) -> Result<S::Ok, S::Error> 
 }
 
 impl Stash {
-    /// How many are kept, not counting pinned ones: pictures, and everything else.
-    pub const PICTURES: usize = 60;
-    pub const OTHERS: usize = 150;
+    /// How many are usually kept, and between how many one can choose. Pinned ones do not count.
+    pub const MOST: u32 = 150;
+    pub const CHOICE: [u32; 4] = [25, 50, 150, 500];
+    /// So many pictures are kept with that many others: they take more room.
+    pub const fn pictures(most: u32) -> u32 {
+        most * 2 / 5
+    }
     /// How much all of them may take.
     const PICTURE_BYTES: u64 = 400_000_000;
     const TEXT_BYTES: u64 = 1_500_000;
@@ -208,7 +217,7 @@ impl Stash {
             Some(i) => self.items.remove(i),
             None => {
                 self.next += 1;
-                StashItem { id: self.next, at, pinned: false, kind, picture: None }
+                StashItem { id: self.next, at, pinned: false, kind, picture: None, rich: None }
             }
         };
         new.at = at;
@@ -219,16 +228,31 @@ impl Stash {
         self.items.insert(0, new);
         self.trim(image)
     }
+    /// The newest text looks like this, or like nothing in particular. Returns the file that is not needed any more.
+    pub fn dress(&mut self, rich: Option<String>) -> Vec<String> {
+        match self.items.first_mut().filter(|i| i.rich != rich) {
+            Some(i) => std::mem::replace(&mut i.rich, rich).into_iter().collect(),
+            None => vec![],
+        }
+    }
+    /// Keep no more than so many from now on. Returns the files that fell out.
+    pub fn keep(&mut self, most: u32) -> Vec<String> {
+        self.most = most.clamp(Self::CHOICE[0], Self::CHOICE[3]) as usize;
+        let mut gone = self.trim(true);
+        gone.extend(self.trim(false));
+        gone
+    }
     /// Let go of the oldest ones of a kind while there are too many. The newest always stays.
     fn trim(&mut self, image: bool) -> Vec<String> {
-        let (most, bytes) = if image { (Self::PICTURES, Self::PICTURE_BYTES) } else { (Self::OTHERS, Self::TEXT_BYTES) };
+        let most = if self.most == 0 { Self::MOST } else { self.most as u32 };
+        let (most, bytes) = if image { (Self::pictures(most) as usize, Self::PICTURE_BYTES) } else { (most as usize, Self::TEXT_BYTES) };
         let mut gone = vec![];
         loop {
             let of: Vec<usize> = (0..self.items.len()).filter(|&i| !self.items[i].pinned && self.items[i].is_image() == image).collect();
             let sum: u64 = of.iter().map(|&i| self.items[i].weight()).sum();
             match of.last() {
                 Some(&last) if of.len() > 1 && (of.len() > most || sum > bytes) => gone.push(self.items.remove(last)),
-                _ => return images(&gone),
+                _ => return files(&gone),
             }
         }
     }
@@ -238,7 +262,7 @@ impl Stash {
     pub fn remove(&mut self, id: u64) -> Vec<String> {
         let (gone, keep) = std::mem::take(&mut self.items).into_iter().partition(|i| i.id == id);
         self.items = keep;
-        images(&gone)
+        files(&gone)
     }
     /// Older versions wrote login codes down. True if there were any.
     pub fn forget_codes(&mut self) -> bool {
@@ -250,7 +274,7 @@ impl Stash {
     pub fn clear(&mut self) -> Vec<String> {
         let (keep, gone) = std::mem::take(&mut self.items).into_iter().partition(|i| i.pinned);
         self.items = keep;
-        images(&gone)
+        files(&gone)
     }
     /// What fits a query, pinned ones first, then the newest. Every word has to be in there somewhere.
     pub fn find(&self, query: &str, sort: Sort) -> Vec<u64> {
@@ -267,13 +291,13 @@ impl Stash {
     }
 }
 
-fn images(v: &[StashItem]) -> Vec<String> {
-    v.iter()
-        .filter_map(|i| match &i.kind {
-            StashKind::Image(f) => Some(f.clone()),
-            _ => None,
-        })
-        .collect()
+/// What lies in the stash folder for them.
+fn files(v: &[StashItem]) -> Vec<String> {
+    let of = |i: &StashItem| match &i.kind {
+        StashKind::Image(f) => Some(f.clone()),
+        _ => i.rich.clone(),
+    };
+    v.iter().filter_map(of).collect()
 }
 
 #[cfg(test)]
@@ -302,19 +326,21 @@ mod tests {
         StashKind::Image(format!("{n}.png"))
     }
     const SHOT: Picture = Picture { w: 8, h: 6, bytes: 900, shot: true };
+    const OTHERS: usize = Stash::MOST as usize;
+    const PICTURES: usize = Stash::pictures(Stash::MOST) as usize;
 
     #[test]
     fn moves_up_and_forgets() {
         let mut s = Stash::default();
-        for i in 0..Stash::OTHERS {
+        for i in 0..OTHERS {
             assert!(s.push(text(&format!("{i}")), 2, None).is_empty());
         }
         let id = s.items[5].id;
         let again = s.items[5].kind.clone();
         s.push(again, 3, None);
-        assert_eq!((s.items.len(), s.items[0].id, s.items[0].at), (Stash::OTHERS, id, 3), "the same thing, higher up");
+        assert_eq!((s.items.len(), s.items[0].id, s.items[0].at), (OTHERS, id, 3), "the same thing, higher up");
         s.push(text("one more"), 4, None);
-        assert_eq!((s.items.len(), s.items.iter().any(|i| i.kind == text("0"))), (Stash::OTHERS, false));
+        assert_eq!((s.items.len(), s.items.iter().any(|i| i.kind == text("0"))), (OTHERS, false));
         s.items[0].pinned = true;
         s.clear();
         assert_eq!(s.items.len(), 1);
@@ -323,11 +349,44 @@ mod tests {
     fn texts_do_not_push_pictures_out() {
         let mut s = Stash::default();
         s.push(image("a"), 1, Some(SHOT));
-        for i in 0..Stash::OTHERS + 5 {
+        for i in 0..OTHERS + 5 {
             assert!(s.push(text(&format!("{i}")), 2, None).is_empty());
         }
-        let gone: Vec<_> = (0..Stash::PICTURES).flat_map(|i| s.push(image(i), 3, Some(SHOT))).collect();
+        let gone: Vec<_> = (0..PICTURES).flat_map(|i| s.push(image(i), 3, Some(SHOT))).collect();
         assert_eq!(gone, ["a.png"]);
+    }
+    #[test]
+    fn a_shorter_list_lets_go_of_the_oldest() {
+        assert_eq!((OTHERS, PICTURES), (150, 60), "as it has always been");
+        let mut s = Stash::default();
+        for i in 0..40 {
+            s.push(image(i), i, Some(SHOT));
+            s.push(text(&i.to_string()), i, None);
+        }
+        s.items.last_mut().unwrap().pinned = true;
+        let gone = s.keep(25);
+        assert_eq!((gone.len(), gone.contains(&"0.png".into())), (29, false), "ten pictures stay, and the pinned one");
+        assert_eq!(s.items.iter().filter(|i| matches!(i.kind, StashKind::Text(_))).count(), 25);
+        s.push(text("one more"), 41, None);
+        assert_eq!(s.items.iter().filter(|i| matches!(i.kind, StashKind::Text(_))).count(), 25);
+        assert!(s.keep(0).is_empty() && s.keep(500).is_empty(), "nothing is lost by keeping more");
+    }
+    #[test]
+    fn how_a_text_looked_goes_with_it() {
+        let mut s = Stash::default();
+        s.push(text("a"), 1, None);
+        assert!(s.dress(Some("1.html".into())).is_empty());
+        // Copied again from a page, then from an editor without any looks.
+        s.push(text("a"), 2, None);
+        assert!(s.dress(Some("1.html".into())).is_empty(), "the same file is still needed");
+        assert_eq!(s.dress(Some("2.html".into())), ["1.html"]);
+        let kept = serde_json::to_string(&s).unwrap();
+        assert_eq!(serde_json::from_str::<Stash>(&kept).unwrap().items[0].rich.as_deref(), Some("2.html"));
+        assert_eq!(s.dress(None), ["2.html"]);
+        s.dress(Some("3.html".into()));
+        s.push(text("b"), 3, None);
+        assert_eq!(s.remove(1), ["3.html"]);
+        assert!(s.remove(2).is_empty());
     }
     #[test]
     fn big_pictures_make_room() {
@@ -369,7 +428,7 @@ mod tests {
     }
     #[test]
     fn knows_what_it_is() {
-        let of = |k| StashItem { id: 1, at: 0, pinned: false, kind: k, picture: None };
+        let of = |k| StashItem { id: 1, at: 0, pinned: false, kind: k, picture: None, rich: None };
         assert_eq!(of(text(" https://a.example/x \n")).link(), Some("https://a.example/x"));
         assert_eq!(of(text("see https://a.example/x")).link(), None);
         assert!(of(text("#7aa2f7")).color().is_some() && of(text("#7aa2f")).color().is_none() && of(text("#general")).color().is_none());

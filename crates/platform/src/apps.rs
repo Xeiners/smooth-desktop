@@ -490,6 +490,13 @@ impl Drop for Source {
     }
 }
 
+/// Where browsers put what they fetch.
+pub fn downloads() -> Option<PathBuf> {
+    known_dir(&FOLDERID_Downloads)
+}
+pub fn pictures() -> Option<PathBuf> {
+    known_dir(&FOLDERID_Pictures)
+}
 fn known_dir(id: &GUID) -> Option<PathBuf> {
     unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok().map(take).filter(|p| !p.is_empty()).map(PathBuf::from) }
 }

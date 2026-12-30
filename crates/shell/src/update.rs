@@ -62,6 +62,14 @@ pub fn memory_file() -> PathBuf {
 fn exe() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
 }
+/// Whether somebody has built this copy here, with changes of their own that no release has. It is not replaced unless they ask.
+pub fn built_here() -> bool {
+    built(&exe())
+}
+fn built(exe: &Path) -> bool {
+    // Cargo keeps this next to what it builds, and nobody else does.
+    exe.with_file_name(".cargo-lock").exists()
+}
 /// The files next to the program that updating needs: the one to come and the one before.
 fn new(exe: &Path) -> PathBuf {
     exe.with_extension("new.exe")
@@ -257,6 +265,15 @@ mod tests {
         let own = Path::new(r"C:\smooth-desktop-1.0.0.exe");
         assert_eq!(old(own).with_extension("").with_extension("exe"), own);
         assert_eq!(plain(r"C:\Old\my.older.exe"), r"c:\old\my.older.exe");
+    }
+    #[test]
+    fn what_was_built_here_is_not_replaced() {
+        let d = dir("built");
+        let exe = d.join("smooth-desktop.exe");
+        assert!(!built(&exe));
+        std::fs::write(d.join(".cargo-lock"), "").unwrap();
+        assert!(built(&exe) && !built(Path::new("smooth-desktop.exe")));
+        std::fs::remove_dir_all(d).unwrap();
     }
     /// The two change places, also while a window of an older version keeps its file in use.
     #[test]

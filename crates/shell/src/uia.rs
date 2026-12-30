@@ -7,10 +7,12 @@
 #![allow(non_upper_case_globals)]
 use crate::app::App;
 use crate::overlay::Slot;
-use crate::state::{Act, Field, What};
+use crate::state::{Act, Field, Slide, What};
 use crate::surface::Place;
 use crate::ui::Role;
+use crate::views::quick::goes_beyond;
 use crate::win::{self, Ev};
+use smooth_core::boost;
 use smooth_core::config::Island;
 use smooth_core::Rect;
 use smooth_platform::util::{hwnd, id as handle};
@@ -43,7 +45,9 @@ struct Node {
     role: Option<Role>,
     /// In pixels of the window.
     r: Rect,
+    /// Of a slider: 1 is 100 %, and it goes up to `most`.
     value: f32,
+    most: f32,
     text: Option<String>,
     secret: bool,
     hidden: bool,
@@ -80,7 +84,13 @@ fn surface_no(s: Slot) -> usize {
         Slot::Menu => 1,
         Slot::Sheet => 2,
         Slot::Pop => 3,
-        Slot::Bar(i) => 4 + Island::ALL.iter().position(|x| *x == i).unwrap_or(0),
+        Slot::Lyrics => 4,
+        Slot::Bar(Island::Shot) => 5,
+        Slot::Beside => 6,
+        Slot::Bar(Island::Zone) => 7,
+        Slot::Seek => 8,
+        Slot::Bar(Island::Told) => 9,
+        Slot::Bar(i) => 10 + Island::ALL.iter().position(|x| *x == i).unwrap_or(0),
     }
 }
 fn encode(s: Slot, p: Place) -> usize {
@@ -95,7 +105,13 @@ pub fn decode(id: usize) -> Option<(Slot, Place)> {
         1 => Slot::Menu,
         2 => Slot::Sheet,
         3 => Slot::Pop,
-        n => Slot::Bar(*Island::ALL.get(n.checked_sub(4)?)?),
+        4 => Slot::Lyrics,
+        5 => Slot::Bar(Island::Shot),
+        6 => Slot::Beside,
+        7 => Slot::Bar(Island::Zone),
+        8 => Slot::Seek,
+        9 => Slot::Bar(Island::Told),
+        n => Slot::Bar(*Island::ALL.get(n.checked_sub(10)?)?),
     };
     let n = id & 0x3ffff;
     Some((slot, if id >> 19 & 1 == 1 { Place::Body(n) } else { Place::Chrome(n) }))
@@ -105,12 +121,12 @@ pub fn decode(id: usize) -> Option<(Slot, Place)> {
 pub fn publish(a: &App) {
     let all = a.screens.iter().map(|s| {
         let mut out = Snap { origin: (s.m.x, s.m.y), ..Default::default() };
-        let slots = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().chain(s.bar.iter().map(|b| Slot::Bar(b.0)));
+        let slots = [Slot::Menu, Slot::Lyrics, Slot::Sheet, Slot::Seek, Slot::Pop, Slot::Beside].into_iter().chain(s.bar.iter().map(|b| Slot::Bar(b.0)));
         for slot in slots {
             let Some(f) = s.surface(slot).filter(|_| !matches!(slot, Slot::Bar(i) if !s.side.shows(i))) else { continue };
             let group = surface_no(slot) << 20 | GROUP;
             let px = |r: Rect| crate::surface::px(r, s.scale);
-            let node = Node { id: group, parent: 0, name: crate::views::title(&a.st, &f.what), role: None, r: px(f.rect), value: 0.0, text: None, secret: false, hidden: false };
+            let node = Node { id: group, parent: 0, name: crate::views::title(&a.st, &f.what), role: None, r: px(f.rect), value: 0.0, most: 1.0, text: None, secret: false, hidden: false };
             out.nodes.push(node.clone());
             for p in f.page.order() {
                 let (Some(spot), Some(r)) = (f.page.spot(p), f.page.place(p)) else { continue };
@@ -123,13 +139,18 @@ pub fn publish(a: &App) {
                     out.focus = id;
                 }
                 let hidden = matches!(p, Place::Body(_)) && !f.page.in_view(r);
+                let (value, most) = match &spot.act {
+                    Act::Slide(Slide::App(exe)) if goes_beyond(&a.st, exe) => (boost::volume(spot.value), boost::MOST),
+                    _ => (spot.value, 1.0),
+                };
                 out.nodes.push(Node {
                     id,
                     parent: group,
                     name: if spot.detail.is_empty() { spot.label.clone() } else { format!("{}, {}", spot.label, spot.detail) },
                     role: Some(spot.role),
                     r: px(r.offset(f.rect.x, f.rect.y)),
-                    value: spot.value,
+                    value,
+                    most,
                     text: field.map(|x| if x == Field::WifiPassword { String::new() } else { a.st.draft(x).to_string() }),
                     secret: field == Some(Field::WifiPassword),
                     hidden,
@@ -324,6 +345,7 @@ impl IRawElementProviderSimple_Impl for Item_Impl {
             UIA_ControlTypePropertyId => VARIANT::from(
                 match n.role {
                     None => UIA_GroupControlTypeId,
+                    Some(Role::Text) => UIA_TextControlTypeId,
                     Some(Role::Button) => UIA_ButtonControlTypeId,
                     Some(Role::Toggle(_)) => UIA_CheckBoxControlTypeId,
                     Some(Role::Radio(_)) => UIA_RadioButtonControlTypeId,
@@ -332,7 +354,7 @@ impl IRawElementProviderSimple_Impl for Item_Impl {
                 }
                 .0,
             ),
-            UIA_IsKeyboardFocusablePropertyId => VARIANT::from(n.role.is_some()),
+            UIA_IsKeyboardFocusablePropertyId => VARIANT::from(n.role.is_some_and(|r| r != Role::Text)),
             UIA_HasKeyboardFocusPropertyId => VARIANT::from(focus),
             UIA_IsEnabledPropertyId | UIA_IsControlElementPropertyId | UIA_IsContentElementPropertyId => VARIANT::from(true),
             UIA_IsOffscreenPropertyId => VARIANT::from(n.hidden),
@@ -420,7 +442,8 @@ impl ISelectionItemProvider_Impl for Item_Impl {
 }
 impl IRangeValueProvider_Impl for Item_Impl {
     fn SetValue(&self, v: f64) -> Result<()> {
-        ask(self.win, self.id, Ask::Value((v / 100.0).clamp(0.0, 1.0) as f32));
+        let (v, most) = ((v / 100.0) as f32, self.get(|n| n.most)?);
+        ask(self.win, self.id, Ask::Value(if most > 1.0 { boost::place(v) } else { v.clamp(0.0, 1.0) }));
         Ok(())
     }
     fn Value(&self) -> Result<f64> {
@@ -430,7 +453,7 @@ impl IRangeValueProvider_Impl for Item_Impl {
         Ok(false.into())
     }
     fn Maximum(&self) -> Result<f64> {
-        Ok(100.0)
+        self.get(|n| (n.most as f64 * 100.0).round())
     }
     fn Minimum(&self) -> Result<f64> {
         Ok(0.0)
@@ -460,7 +483,7 @@ mod tests {
     use super::*;
     #[test]
     fn numbers_lead_back_to_places() {
-        let slots = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().chain(Island::ALL.iter().map(|i| Slot::Bar(*i)));
+        let slots = [Slot::Menu, Slot::Lyrics, Slot::Sheet, Slot::Pop, Slot::Seek, Slot::Beside].into_iter().chain(Island::ALL.iter().chain([&Island::Shot, &Island::Zone, &Island::Told]).map(|i| Slot::Bar(*i)));
         for s in slots {
             for p in [Place::Chrome(0), Place::Chrome(7), Place::Body(0), Place::Body(900)] {
                 assert_eq!(decode(encode(s, p)), Some((s, p)));

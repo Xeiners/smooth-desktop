@@ -1,27 +1,44 @@
 //! Volume, outputs, per-app volume, and the live levels behind the music animation.
 #![allow(non_snake_case)] // for `IPolicyConfig`, whose names are not ours
+use crate::boost::Booster;
 use crate::util::{process_path, take};
 use crate::Post;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::core::*;
-use windows::Win32::Devices::Properties::DEVPKEY_Device_FriendlyName;
-use windows::Win32::Foundation::PROPERTYKEY;
+use windows::Win32::Devices::Properties::*;
+use windows::Win32::Foundation::{DEVPROPKEY, PROPERTYKEY};
 use windows::Win32::Media::Audio::Endpoints::*;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::*;
 
+/// How an output is connected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Link {
+    /// Part of the computer, or plugged into it.
+    #[default]
+    Built,
+    Usb,
+    Bluetooth,
+}
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Device {
     pub id: String,
+    /// What Windows calls it: what it is, and of which device.
     pub name: String,
+    /// What it is called by those who bought it. One pair of headphones may have several outputs with this name.
+    pub plain: String,
     pub headphones: bool,
+    pub link: Link,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Session {
     /// Program path, or empty for system sounds.
     pub exe: String,
+    /// More than 1 if we make it louder.
     pub volume: f32,
     pub muted: bool,
     pub playing: bool,
@@ -34,6 +51,8 @@ pub struct Sound {
     pub device: String,
     pub devices: Vec<Device>,
     pub sessions: Vec<Session>,
+    /// The programs that are louder than by themselves, and by how much; also those that are not running.
+    pub louder: BTreeMap<String, f32>,
 }
 #[derive(Clone, Debug)]
 pub enum Cmd {
@@ -43,10 +62,15 @@ pub enum Cmd {
     Step(i32),
     ToggleMute,
     Device(String),
+    /// Up to `boost::MOST`.
     Session(String, f32),
     SessionMute(String, bool),
+    /// Whether apps may be louder than by themselves.
+    Beyond(bool),
     /// Keep the per-app list fresh; only while someone is looking at it.
     Watch(bool),
+    #[doc(hidden)]
+    End(Sender<()>),
 }
 
 #[interface("f8679f50-850a-41cf-9c72-430f290290c8")]
@@ -63,10 +87,12 @@ unsafe trait IPolicyConfig: IUnknown {
     fn j(&self) -> HRESULT;
     fn SetDefaultEndpoint(&self, id: PCWSTR, role: ERole) -> HRESULT;
 }
+/// The mark of our own sound: what we take in, and apps we make louder. It is not listed as a program.
+pub(crate) const OURS: GUID = GUID::from_u128(0x5f1a6c4e_7b1d_4c62_9d0e_3a7f52c8e614);
 const POLICY: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 
 #[implement(IAudioEndpointVolumeCallback, IMMNotificationClient, IAudioSessionNotification, IAudioSessionEvents)]
-struct Listener(Box<dyn Fn()>);
+pub(crate) struct Listener(pub Box<dyn Fn()>);
 impl IAudioEndpointVolumeCallback_Impl for Listener_Impl {
     fn OnNotify(&self, _: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> Result<()> {
         self.0();
@@ -125,7 +151,7 @@ impl IAudioSessionEvents_Impl for Listener_Impl {
     }
 }
 
-fn enumerator() -> Result<IMMDeviceEnumerator> {
+pub(crate) fn enumerator() -> Result<IMMDeviceEnumerator> {
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
 }
 fn devices(e: &IMMDeviceEnumerator) -> Result<Vec<Device>> {
@@ -135,9 +161,16 @@ fn devices(e: &IMMDeviceEnumerator) -> Result<Vec<Device>> {
         for i in 0..c.GetCount()? {
             let d = c.Item(i)?;
             let p = d.OpenPropertyStore(STGM_READ)?;
-            let key = PROPERTYKEY { fmtid: DEVPKEY_Device_FriendlyName.fmtid, pid: DEVPKEY_Device_FriendlyName.pid };
+            let text = |k: DEVPROPKEY| p.GetValue(&PROPERTYKEY { fmtid: k.fmtid, pid: k.pid }).map(|v| v.to_string()).unwrap_or_default();
+            let link = match text(DEVPKEY_Device_EnumeratorName) {
+                b if b.starts_with("BTH") => Link::Bluetooth,
+                b if b.starts_with("USB") => Link::Usb,
+                _ => Link::Built,
+            };
+            // The name of a sound card says nothing about what was plugged into it.
+            let plain = text(if link == Link::Built { DEVPKEY_Device_DeviceDesc } else { DEVPKEY_DeviceInterface_FriendlyName });
             let form = p.GetValue(&PKEY_AudioEndpoint_FormFactor).ok().and_then(|v| u32::try_from(&v).ok()).unwrap_or(1);
-            out.push(Device { id: take(d.GetId()?), name: p.GetValue(&key)?.to_string(), headphones: matches!(form as i32, 3 | 5) });
+            out.push(Device { id: take(d.GetId()?), name: text(DEVPKEY_Device_FriendlyName), plain: smooth_core::headset::plain(&plain).into(), headphones: matches!(form as i32, 3 | 5), link });
         }
         Ok(out)
     }
@@ -152,6 +185,9 @@ fn controls(d: &IMMDevice) -> Result<Vec<Control>> {
         for i in 0..l.GetCount()? {
             let c: IAudioSessionControl2 = l.GetSession(i)?.cast()?;
             if c.GetState()? == AudioSessionStateExpired {
+                continue;
+            }
+            if c.GetProcessId().is_ok_and(|p| p == std::process::id()) && c.GetGroupingParam().is_ok_and(|g| g == OURS) {
                 continue;
             }
             let exe = if c.IsSystemSoundsSession().0 == 0 { String::new() } else { c.GetProcessId().ok().and_then(process_path).unwrap_or_default() };
@@ -220,10 +256,21 @@ impl Ears {
     }
 }
 
-/// Runs until the sender is dropped.
-pub fn start(post: Post<Sound>) -> Sender<Cmd> {
+static RUNS: Mutex<Option<Sender<Cmd>>> = Mutex::new(None);
+
+/// Leave every app as loud as by itself, before we go. Nothing can be asked of the sound afterwards.
+pub fn end(wait: Duration) {
+    let (tx, rx) = channel();
+    let runs = RUNS.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if runs.is_some_and(|r| r.send(Cmd::End(tx)).is_ok()) {
+        let _ = rx.recv_timeout(wait);
+    }
+}
+/// Runs until `end`. `louder`: the programs that are to be louder than by themselves, if there may be any (`beyond`).
+pub fn start(louder: BTreeMap<String, f32>, beyond: bool, post: Post<Sound>) -> Sender<Cmd> {
     let (tx, rx) = channel();
     let own = tx.clone();
+    *RUNS.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx.clone());
     crate::util::thread("sound", move || unsafe {
         let Ok(e) = enumerator() else { return };
         let refresh = || {
@@ -235,6 +282,8 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
         let _ = e.RegisterEndpointNotificationCallback(&on_device);
         let mut open: Option<(IMMDevice, IAudioEndpointVolume, String)> = None;
         let mut last = Sound::default();
+        let its = own.clone();
+        let mut boost = Booster::new(louder, beyond, Arc::new(move || drop(its.send(Cmd::Refresh))));
         let mut watch = false;
         let mut next = Cmd::Refresh;
         // Taken from the queue, but not yet its turn.
@@ -270,6 +319,8 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                         let _ = v.SetMute(!m, std::ptr::null());
                     }
                     Cmd::Session(exe, x) => {
+                        // Beyond what Windows gives, the rest is ours to do.
+                        boost.set(exe, *x);
                         for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| c.2 == *exe) {
                             let _ = s.SetMasterVolume(x.clamp(0.0, 1.0), std::ptr::null());
                             let _ = s.SetMute(false, std::ptr::null());
@@ -293,14 +344,21 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     }
                 }
                 Cmd::Watch(w) => watch = *w,
+                Cmd::Beyond(on) => boost.switch(*on),
+                Cmd::End(done) => {
+                    boost.stop();
+                    let _ = done.send(());
+                    break;
+                }
                 _ => {}
             }
-            let mut now = Sound { device: id, devices: devices(&e).unwrap_or_default(), ..Default::default() };
+            let mut now = Sound { device: id, devices: devices(&e).unwrap_or_default(), louder: boost.louder(), ..Default::default() };
             if let Some((d, v, _)) = &open {
                 now.volume = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
                 now.muted = v.GetMute().is_ok_and(|m| m.as_bool());
                 if watch {
                     now.sessions = sessions(d);
+                    now.sessions.iter_mut().for_each(|s| s.volume *= boost.level(&s.exe));
                 }
             }
             if now != last {
@@ -402,9 +460,12 @@ fn capture(me: u32, app: &str, post: &Post<[f32; BANDS]>, flat: &mut bool) -> Re
         let c: IAudioClient = d.Activate(CLSCTX_ALL, None)?;
         let f = c.GetMixFormat()?;
         let (channels, rate, bits) = ((*f).nChannels as usize, (*f).nSamplesPerSec as f32, (*f).wBitsPerSample);
-        let r = c.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 2_000_000, 0, f, None);
+        let r = c.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 2_000_000, 0, f, Some(&OURS));
         CoTaskMemFree(Some(f as _));
         r?;
+        if let Ok(c) = c.GetService::<IAudioSessionControl>() {
+            let _ = c.SetGroupingParam(&OURS, std::ptr::null());
+        }
         // The shared mix is always 32-bit float.
         if bits != 32 || channels == 0 {
             return Ok(());

@@ -18,6 +18,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
 
 /// What is being dragged.
+#[derive(Clone, Debug, PartialEq)]
 pub enum Load {
     Files(Vec<String>),
     Text(String),
@@ -110,7 +111,7 @@ unsafe fn drag(load: &Load) -> Result<bool> {
 }
 
 /// The same object Explorer would drag, so that every program knows what to do with it.
-unsafe fn files(f: &[String]) -> Result<IDataObject> {
+pub unsafe fn files(f: &[String]) -> Result<IDataObject> {
     unsafe {
         // The shell takes no path with slashes the other way round.
         let id = |p: &String| ILCreateFromPathW(&HSTRING::from(p.replace('/', "\\"))) as *const Common::ITEMIDLIST;
@@ -123,7 +124,7 @@ unsafe fn files(f: &[String]) -> Result<IDataObject> {
         all?.BindToHandler(None, &BHID_DataObject)
     }
 }
-unsafe fn text(t: &str) -> Result<IDataObject> {
+pub unsafe fn text(t: &str) -> Result<IDataObject> {
     unsafe {
         let data: IDataObject = SHCreateDataObject(None, None, None)?;
         let b: Vec<u16> = t.encode_utf16().chain([0]).collect();

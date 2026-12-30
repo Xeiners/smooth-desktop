@@ -1,184 +1,206 @@
-//! Quick search: one line in the upper part of the screen, and below it what was found, sorted by what it is.
-//! It finds the same as Start does. There is nothing here until its key is pressed: no window, no timer, no list of its own.
+//! Quick search: a drop that comes out of the pill with one line to type in. What is found stacks up on the far side of that
+//! line, the best answer next to it. The same line stands on its own over Start, which then shows what is found. There is nothing
+//! here until its key is pressed: no window, no timer, no list of its own.
+use super::results;
 use crate::state::*;
 use crate::ui::*;
+use smooth_core::config::{Edge, Window};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 
-// On a screen 1080 pixels high; see `zoom`.
-const W: f32 = 600.0;
-const FIELD: f32 = 52.0;
-const PAD: f32 = 8.0;
-const HEAD: f32 = 24.0;
-const TOP: f32 = 50.0;
-const ROW: f32 = 36.0;
-// Everything stands in two columns: the middle of every picture, the magnifier too, and the left edge of every name.
-const MID: f32 = 30.0;
-const NAME: f32 = 54.0;
+pub const FIELD: f32 = 54.0;
+pub(super) const PAD: f32 = 8.0;
+/// From the edge of the glass to the first letter of everything.
 const EDGE: f32 = 20.0;
-/// The font leaves more room above its letters than below them: how far up they go, by their size, to be in the middle.
-const LIFT: f32 = 0.053;
 
-/// It takes the same share of every screen, whatever its resolution and scaling.
-pub fn zoom(ctx: Ctx) -> f32 {
-    (ctx.w.min(ctx.h) / 1080.0).max(0.6)
-}
 /// The ends of the line are round, and stay so when the list opens.
-pub fn radius(w: f32) -> f32 {
-    w / W * FIELD / 2.0
-}
+pub const ROUND: f32 = FIELD / 2.0;
 
-fn searching(st: &State) -> bool {
+pub fn searching(st: &State) -> bool {
     !st.draft(Field::Search).trim().is_empty()
 }
-/// What a result is listed under.
-fn group(h: &Hit) -> &'static str {
-    match h.kind {
-        k if k == tr("App") => tr("Apps"),
-        k if k == tr("File") || k == tr("Folder") => tr("Files"),
-        k => k,
-    }
+/// The line stands on the pill, and the list on the line.
+fn up(st: &State) -> bool {
+    st.cfg.bar.edge == Edge::Bottom
 }
-/// The results in the order they are shown, by their number: the best one, then the others group by group. The groups come in the
-/// order of their best answers, and nothing moves within one.
-pub fn order(hits: &[Hit]) -> Vec<usize> {
-    let shown = &hits[..hits.len().min(super::start::ROWS)];
-    let mut v: Vec<usize> = (0..shown.len()).collect();
-    let first = |i: usize| shown[1..].iter().position(|h| group(h) == group(&shown[i]));
-    v.get_mut(1..).unwrap_or_default().sort_by_key(|i| first(*i));
-    v
+/// The line of keys, with more space towards the edge than towards the list.
+pub(super) const KEYS: f32 = PAD * 1.5 + results::KEYS + PAD;
+/// All that is not the list.
+const REST: f32 = FIELD + KEYS;
+
+/// How many lines one screen has room for.
+fn most(ctx: Ctx) -> u32 {
+    (((ctx.h - crate::layout::STRIP * 1.5 - REST) / results::ROW) as u32).clamp(2, Window::MOST.lines)
 }
-/// The one above or below; it stops at both ends.
-pub fn step(hits: &[Hit], selected: usize, down: bool) -> usize {
-    let v = order(hits);
-    let at = v.iter().position(|i| *i == selected).unwrap_or(0);
-    v.get(if down { at + 1 } else { at.saturating_sub(1) }).copied().unwrap_or(selected)
+/// So many results show at once; the others are a turn of the wheel away.
+fn seen(st: &State, ctx: Ctx) -> u32 {
+    st.cfg.search.window.lines.min(most(ctx))
 }
-/// Is there a heading above the `n`th line?
-fn heading(st: &State, order: &[usize], n: usize) -> Option<&'static str> {
-    let of = |n: usize| group(&st.results[order[n]]);
-    match n {
-        0 => Some(tr("Top hit")),
-        1 => Some(of(1)),
-        _ => (of(n) != of(n - 1)).then(|| of(n)),
-    }
+/// It is as high for one answer as for many: with every letter there are others, and it would go up and down all the time.
+pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
+    let w = st.cfg.search.window.width.min(ctx.w - 24.0);
+    (w, if searching(st) { REST + seen(st, ctx) as f32 * results::ROW } else { FIELD })
 }
 
-pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
-    let k = zoom(ctx);
-    let w = (W * k).min(ctx.w - 24.0);
-    if !searching(st) {
-        return (w, FIELD * k);
+/// An edge that can be pulled: on the left, on the right or on neither side, and whether it is the free end of the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pull {
+    pub side: i8,
+    pub far: bool,
+}
+/// The edge at that point of the glass, which is at `r`.
+pub fn pull(st: &State, r: Rect, x: f32, y: f32) -> Option<Pull> {
+    const GRIP: f32 = 7.0;
+    if !r.contains(x, y) {
+        return None;
     }
-    let order = order(&st.results);
-    let heads = (0..order.len()).filter(|n| heading(st, &order, *n).is_some()).count() as f32;
-    let list = if order.is_empty() { 110.0 } else { TOP + (order.len() - 1) as f32 * ROW + heads * HEAD };
-    (w, (FIELD + 1.0 + list + PAD) * k)
+    let (left, right, top, bottom) = (x - r.x, r.right() - x, y - r.y, r.bottom() - y);
+    let (across, side) = if left < right { (left, -1) } else { (right, 1) };
+    let (far, near) = if up(st) { (top, bottom) } else { (bottom, top) };
+    let (round, open) = (ROUND.min(r.h / 2.0), searching(st));
+    if across < round && far.min(near) < round {
+        // A corner: along its curve.
+        let out = (round - across).hypot(round - far.min(near));
+        return (round - GRIP..round + 1.0).contains(&out).then_some(Pull { side, far: open && far < near });
+    }
+    let p = Pull { side: if across < GRIP { side } else { 0 }, far: open && far < GRIP };
+    (p.side != 0 || p.far).then_some(p)
+}
+/// What the size becomes when that edge has gone so far. It stays over the middle of the pill, so both sides move.
+pub fn pulled(st: &State, ctx: Ctx, from: Window, p: Pull, dx: f32, dy: f32) -> Window {
+    let dy = if up(st) { -dy } else { dy };
+    let width = from.width + if p.side == 0 { 0.0 } else { dx * 2.0 * p.side as f32 };
+    let lines = from.lines as f32 + if p.far { (dy / results::ROW).round() } else { 0.0 };
+    Window { width: width.min(ctx.w - 24.0), lines: (lines.max(0.0) as u32).min(most(ctx)) }.within()
+}
+/// The size it has now, for pulling it: a small screen may show less than what was chosen.
+pub fn window(st: &State, ctx: Ctx) -> Window {
+    Window { width: size(st, ctx).0, lines: seen(st, ctx) }
 }
 
 pub fn draw(ui: &mut Ui) {
-    let (st, c, k) = (ui.st, ui.c, zoom(ui.ctx));
+    let (st, c, up) = (ui.st, ui.c, up(ui.st));
     let mut a = ui.p.area();
-    let top = a.cut_top(FIELD * k);
-    // The glass itself is the field.
-    let s = ui.spot(top, tr("Quick search"), FIELD * k / 2.0, Act::Field(Field::Search));
-    s.role = Role::Field;
-    s.glow = None;
-    ui.p.icon(g::SEARCH, rect(top.x + (MID - 10.0) * k, top.y, 20.0 * k, top.h), 18.0 * k, c.dim);
-    let line = rect(top.x + NAME * k, top.y - k, top.w - (NAME + EDGE) * k, top.h);
-    ui.edit(line, Field::Search, tr("Quick search"), 19.0 * k);
-    if !searching(st) {
-        return;
+    let mut take = |h: f32, near: bool| if near == up { a.cut_bottom(h) } else { a.cut_top(h) };
+    let field = take(FIELD, true);
+    let keys = if searching(st) { take(KEYS, false) } else { Default::default() };
+    // Alone, the glass itself is the field. Under a list it is a part of it like the others: round, and as far from the edge.
+    if searching(st) {
+        let q = field.inset(PAD, PAD);
+        ui.p.fill(q, q.h / 2.0, c.well);
     }
-    ui.p.fill(a.cut_top(k).inset(EDGE * k, 0.0), 0.0, c.line);
-    let order = order(&st.results);
-    if order.is_empty() {
-        return ui.empty(a, g::SEARCH, tr("Nothing found"), st.draft(Field::Search));
-    }
-    let mut a = a.inset(PAD * k, 0.0);
-    for (n, i) in order.iter().enumerate() {
-        if let Some(t) = heading(st, &order, n) {
-            let r = a.cut_top(HEAD * k);
-            ui.text(t, rect(r.x + (EDGE - PAD) * k, r.y + 5.0 * k, r.w - 20.0 * k, 17.0 * k), 11.0 * k, 600, c.dim);
-        }
-        row(ui, a.cut_top(if n == 0 { TOP } else { ROW } * k), *i, n == 0, k);
+    line(ui, field);
+    if searching(st) {
+        found(ui, a, keys, seen(st, ui.ctx), up);
     }
 }
-
-fn row(ui: &mut Ui, r: Rect, i: usize, best: bool, k: f32) {
+/// The line alone, on glass that is as large as it.
+pub fn seek(ui: &mut Ui) {
+    line(ui, ui.p.area());
+}
+fn line(ui: &mut Ui, field: Rect) {
+    let c = ui.c;
+    let s = ui.spot(field, tr("Quick search"), ROUND, Act::Field(Field::Search));
+    s.role = Role::Field;
+    s.glow = None;
+    let mut line = field.inset(EDGE, 0.0);
+    ui.p.icon_mid(g::SEARCH, line.cut_left(28.0).center(28.0, 28.0), 18.0, c.dim);
+    line.cut_left(13.0);
+    // The letters are smaller where there is less room for them.
+    let size = if field.w < 520.0 { 15.0 } else { 17.0 };
+    ui.edit(rect(line.x, line.y - 1.0, line.w, line.h), Field::Search, tr("Search apps, files and the web"), size);
+}
+/// What was found, in `a`: so many lines of it, from the end next to the line that was typed in. The keys are at the other end.
+pub(super) fn found(ui: &mut Ui, a: Rect, keys: Rect, lines: u32, up: bool) {
     let (st, c) = (ui.st, ui.c);
-    let h = &st.results[i];
-    let on = i == st.selected;
-    let (text, dim) = if on { (c.on_accent, c.on_accent.alpha(0.75)) } else { (c.text, c.dim) };
-    let q = r.inset(0.0, 1.0);
-    if on {
-        ui.p.fill(q, 10.0 * k, c.accent);
+    if st.results.is_empty() {
+        return ui.empty(a, g::SEARCH, tr("Nothing found"), st.draft(Field::Search));
     }
-    let s = ui.spot(q, &format!("{}. {}", h.title, h.kind), 10.0 * k, Act::Result(i));
-    s.role = Role::Radio(on);
-    s.alt = match (&h.act, &h.icon) {
-        (Act::Launch(id), _) => Act::Open(What::Menu(Menu::StartApp(id.clone()))),
-        (_, IconRef::File(p)) => Act::Open(What::Menu(Menu::File(p.clone()))),
-        _ => Act::None,
-    };
-    let side = if best { 32.0 } else { 20.0 } * k;
-    let pic = rect(r.x + (MID - PAD) * k - side / 2.0, q.cy() - side / 2.0, side, side);
-    match &h.icon {
-        IconRef::Glyph(gl) => ui.p.icon(*gl, pic, if best { 20.0 } else { 16.0 } * k, text),
-        i => ui.picture(i, pic),
+    let high = (lines as f32 * results::ROW).min(a.h);
+    let list = rect(a.x + PAD, if up { a.bottom() - high } else { a.y }, a.w - PAD * 2.0, high);
+    ui.out.body = Some((list, results::total(st).max(high)));
+    let mut keys = rect(keys.x, if up { keys.y + PAD * 1.5 } else { keys.y + PAD }, keys.w, results::KEYS).inset(EDGE, 0.0);
+    match results::heading(st) {
+        Some(t) => {
+            let w = (ui.p.measure(&t, 12.0, 600).ceil() + 1.0).min(keys.w * 0.5);
+            ui.text(&t, keys.cut_left(w), 12.0, 600, c.dim);
+            keys.cut_left(20.0);
+            results::hints(ui, keys, true);
+        }
+        None => results::hints(ui, keys, false),
     }
-    let mut a = rect(r.x + (NAME - PAD) * k, q.y, r.w - (NAME - PAD + 10.0) * k, q.h);
-    if best {
-        let sub = if h.sub.is_empty() { h.kind } else { h.sub.as_str() };
-        ui.text(&h.title, rect(a.x, a.cy() - 19.0 * k, a.w, 20.0 * k), 14.0 * k, 600, text);
-        return ui.text(sub, rect(a.x, a.cy() + k, a.w, 16.0 * k), 11.5 * k, 400, dim);
-    }
-    a.y -= 13.0 * LIFT * k;
-    let w = ui.p.measure(&h.title, 13.0 * k, 400).ceil() + 1.0;
-    let title = a.cut_left(w.min(a.w));
-    ui.text(&h.title, title, 13.0 * k, 400, text);
-    a.cut_left(10.0 * k);
-    if a.w > 60.0 * k {
-        // Smaller, on the same line of writing.
-        ui.text(&h.sub, a.offset(0.0, 0.55 * k), 11.5 * k, 400, dim);
-    }
+}
+pub fn body(ui: &mut Ui) {
+    let up = up(ui.st);
+    results::list(ui, up);
+}
+
+/// Whether the arrow that points up goes on to the next answer.
+pub fn upwards(st: &State) -> bool {
+    up(st)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn hit(title: &str, kind: &'static str) -> Hit {
-        Hit { title: title.into(), sub: String::new(), icon: IconRef::Glyph(g::FILE), act: Act::None, kind, more: vec![], score: 0 }
-    }
-    #[test]
-    fn the_best_comes_first_and_the_rest_in_groups() {
-        assert!(order(&[]).is_empty());
-        assert_eq!(step(&[], 0, true), 0);
-        let hits = [hit("a", "App"), hit("b", "Settings"), hit("c", "App"), hit("d", "Folder"), hit("e", "Settings"), hit("f", "File"), hit("g", "Web"), hit("h", "App")];
-        // Only as many as there is room for.
-        assert_eq!(order(&hits), [0, 1, 4, 2, 3, 5, 6]);
-        // The arrows follow what is seen, and stop at both ends.
-        let mut at = 0;
-        for next in [1, 4, 2, 3, 5, 6, 6] {
-            at = step(&hits, at, true);
-            assert_eq!(at, next);
-        }
-        assert_eq!((step(&hits, 2, false), step(&hits, 0, false)), (4, 0));
-    }
-    #[test]
-    fn it_is_one_line_until_something_is_typed() {
+    const CTX: Ctx = Ctx { apps: 0, monitor: 0, w: 1536.0, h: 864.0 };
+    fn state(typed: &str) -> State {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
-        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
-        assert_eq!(size(&st, ctx), (W, FIELD));
-        st.drafts.insert(Field::Search, smooth_core::edit::TextBox::new("a"));
-        st.results = vec![hit("a", "App"), hit("b", "App"), hit("c", "Web")];
-        assert_eq!(size(&st, ctx).1, FIELD + 1.0 + TOP + 2.0 * ROW + 3.0 * HEAD + PAD);
-        assert_eq!(size(&st, Ctx { w: 756.0, h: 1400.0, ..ctx }).0, 420.0);
-        // The same share of the screen on all of them, on its side and with any scaling.
-        let part = |w: f32, h: f32| (size(&st, Ctx { w, h, ..ctx }).0 / w.max(h) * 1000.0).round();
-        for (w, h) in [(2560.0, 1440.0), (3840.0, 2160.0), (1536.0, 864.0), (1920.0 / 1.5, 1080.0 / 1.5), (1080.0, 1920.0)] {
-            assert_eq!(part(w, h), part(1920.0, 1080.0), "{w}x{h}");
+        st.drafts.insert(Field::Search, smooth_core::edit::TextBox::new(typed));
+        st
+    }
+    #[test]
+    fn it_is_one_line_until_something_is_typed_and_then_keeps_its_height() {
+        assert_eq!(size(&state(""), CTX), (720.0, FIELD));
+        let mut st = state("a");
+        let all = REST + 9.0 * results::ROW;
+        assert_eq!(size(&st, CTX).1, all, "also with nothing found");
+        let hit = crate::search::hit("a", "", IconRef::Glyph(g::FILE), "App", Act::None, 0);
+        for n in [1, 3, 40] {
+            st.results = vec![hit.clone(); n];
+            assert_eq!(size(&st, CTX).1, all, "{n}");
         }
+        for lines in [4, 9, 16] {
+            st.cfg.search.window = Window { width: 1100.0, lines };
+            for (w, h) in [(1024.0, 480.0), (500.0, 900.0), (1536.0, 864.0)] {
+                let s = size(&st, Ctx { w, h, ..CTX });
+                assert!(s.0 <= w - 24.0 && s.1 <= h - crate::layout::STRIP - 14.0, "{s:?} on {w}x{h}");
+            }
+        }
+    }
+    #[test]
+    fn its_edges_can_be_pulled() {
+        let at = |st: &State, x: f32, y: f32| {
+            let (w, h) = size(st, CTX);
+            pull(st, rect(100.0, 200.0, w, h), 100.0 + if x < 0.0 { w + x } else { x }, 200.0 + if y < 0.0 { h + y } else { y }).map(|p| (p.side, p.far))
+        };
+        let mut st = state("a");
+        assert_eq!((at(&st, 300.0, 3.0), at(&st, 3.0, 200.0), at(&st, -3.0, 200.0)), (Some((0, true)), Some((-1, false)), Some((1, false))));
+        // Both at once in the corners of the free end, on the glass and not where there is none any more.
+        assert_eq!((at(&st, 9.0, 9.0), at(&st, -9.0, 9.0), at(&st, 1.0, 1.0)), (Some((-1, true)), Some((1, true)), None));
+        // The end on the pill stays where it is, and the middle is for other things.
+        assert_eq!((at(&st, 300.0, -3.0), at(&st, 300.0, 100.0), at(&st, 9.0, -9.0)), (None, None, Some((-1, false))));
+        st.cfg.bar.edge = Edge::Top;
+        assert_eq!((at(&st, 300.0, -3.0), at(&st, 300.0, 3.0)), (Some((0, true)), None));
+        // With nothing typed there is no list to make longer.
+        let line = state("");
+        assert_eq!((at(&line, 300.0, 3.0), at(&line, 2.0, 27.0)), (None, Some((-1, false))));
+    }
+    #[test]
+    fn pulling_follows_the_finger_and_ends_at_the_screen() {
+        let mut st = state("a");
+        let from = window(&st, CTX);
+        let by = |st: &State, side, far, dx, dy| {
+            let w = pulled(st, CTX, from, Pull { side, far }, dx, dy);
+            (w.width, w.lines)
+        };
+        assert_eq!(by(&st, 1, false, 50.0, -500.0), (820.0, 9));
+        assert_eq!(by(&st, -1, true, 50.0, -92.0), (620.0, 11));
+        assert_eq!(by(&st, 0, true, 50.0, 60.0), (720.0, 8));
+        assert_eq!(by(&st, 1, true, 9000.0, -9000.0), (1100.0, most(CTX)));
+        assert_eq!(by(&st, 1, true, -9000.0, 9000.0), (Window::LEAST.width, Window::LEAST.lines));
+        st.cfg.bar.edge = Edge::Top;
+        assert_eq!(by(&st, 0, true, 0.0, 92.0), (720.0, 11));
     }
 }

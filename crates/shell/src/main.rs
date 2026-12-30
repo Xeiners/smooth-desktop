@@ -1,15 +1,22 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod acts;
 mod app;
+mod banner;
 mod clips;
+mod cover;
+mod desks;
 mod drop;
+mod folder;
 mod guard;
+mod guest;
+mod headset;
 mod icons;
 mod input;
 mod install;
 mod instead;
 mod jobs;
 mod layout;
+mod lyrics;
 mod overlay;
 mod parts;
 mod pick;
@@ -19,11 +26,13 @@ mod state;
 mod surface;
 mod take;
 mod tools;
+mod touch;
 mod ui;
 mod uia;
 mod update;
 mod views;
 mod win;
+mod zone;
 
 use smooth_platform::{taskbar, util};
 use std::time::{Duration, Instant};
@@ -77,7 +86,10 @@ fn main() {
         "--watch" => guard::watch(arg(1).parse().unwrap_or(0)),
         "--restore" => {
             parts::give_folders();
+            banner::give();
+            smooth_platform::boost::give_back_now();
             taskbar::restore();
+            smooth_platform::swipe::give_back_now();
         }
         "--quit" => {
             // Come back only when it is gone, so that whatever follows can start a new one.
@@ -86,6 +98,7 @@ fn main() {
             }
         }
         "--handover" => update::hand_over(arg(1).parse().unwrap_or(0), arg(2), args.get(3..).unwrap_or_default()),
+        "--switch" => std::process::exit(!smooth_platform::switches::flip(arg(1), arg(2) == "on") as i32),
         "--keys" => win::keys_above(),
         instead::FLAG => instead::asked(&args[1..]),
         // asked for by the line above, with the rights that the one of Windows needs

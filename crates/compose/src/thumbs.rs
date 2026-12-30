@@ -11,13 +11,14 @@ use windows_numerics::Matrix3x2;
 
 type Shared = unsafe extern "system" fn(HWND, HWND, u32, *const DWM_THUMBNAIL_PROPERTIES, *mut c_void, *mut *mut c_void, *mut isize) -> HRESULT;
 
+/// What the window manager keeps under a number and not under a name.
+pub(crate) fn function(number: usize) -> Option<unsafe extern "system" fn() -> isize> {
+    unsafe { GetProcAddress(GetModuleHandleW(w!("dwmapi.dll")).ok()?, PCSTR(number as _)) }
+}
 /// Not in the documentation, but what the system's own window switcher is made of. Without it
 /// the pictures still work, only their corners are square.
 fn shared() -> Option<Shared> {
-    unsafe {
-        let f = GetProcAddress(GetModuleHandleW(w!("dwmapi.dll")).ok()?, PCSTR(147 as _))?;
-        Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, Shared>(f))
-    }
+    function(147).map(|f| unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, Shared>(f) })
 }
 
 struct Tree {
@@ -75,14 +76,14 @@ fn eased(t: f64) -> f64 {
     }
     bend(lo).1
 }
-fn curve(t: &Tree, from: f32, to: f32, wait: Duration, time: Duration) -> Result<IDCompositionAnimation> {
+fn curve(dev: &IDCompositionDesktopDevice, from: f32, to: f32, wait: Duration, time: Duration) -> Result<IDCompositionAnimation> {
     let (wait, time) = (wait.as_secs_f64(), time.as_secs_f64());
     let at = |s: f64| {
         let (x, y) = bend(s);
         (wait + time * x, from + (to - from) * y as f32)
     };
     unsafe {
-        let a = t.dev.CreateAnimation()?;
+        let a = dev.CreateAnimation()?;
         if wait > 0.0 {
             a.AddCubic(0.0, from, 0.0, 0.0, 0.0)?;
         }
@@ -114,14 +115,14 @@ fn along(t: &Tree, steps: impl Iterator<Item = (f32, f32, f32)>) -> Result<IDCom
 }
 fn fade(t: &Tree, v: &IDCompositionVisual2, from: f32, to: f32, wait: Duration, time: Duration) -> Result<()> {
     let v: IDCompositionVisual3 = v.cast()?;
-    unsafe { v.SetOpacity(&curve(t, from, to, wait, time)?) }
+    unsafe { v.SetOpacity(&curve(&t.dev, from, to, wait, time)?) }
 }
 fn zoom(t: &Tree, v: &IDCompositionVisual2, at: (f32, f32), from: f32, to: f32, time: Duration) -> Result<()> {
     unsafe {
         let s = t.dev.CreateScaleTransform()?;
         s.SetCenterX2(at.0)?;
         s.SetCenterY2(at.1)?;
-        let a = curve(t, from, to, Duration::ZERO, time)?;
+        let a = curve(&t.dev, from, to, Duration::ZERO, time)?;
         s.SetScaleX(&a)?;
         s.SetScaleY(&a)?;
         v.SetTransform(&s)

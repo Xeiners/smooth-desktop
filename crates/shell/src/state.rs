@@ -1,17 +1,24 @@
 //! Everything the interface can show, and everything it can ask for.
+use crate::zone::{Way, Zone, Zoned};
+use smooth_compose::parts::Said;
+use smooth_compose::written::Written;
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
+use smooth_core::chord::{Mods, Refusal};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, AppsOn, Config, Island};
+use smooth_core::config::{Agents, AppsOn, Block, Config, Island, Shortcut, Tile};
 use smooth_core::date::{minutes, Date};
-use smooth_core::edit::TextBox;
+use smooth_core::edit::{Steps, TextBox};
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::ics::Event;
+use smooth_core::habits::Habits;
+use smooth_core::lyrics::Lyrics;
+use smooth_core::projects::{self, Project};
+use smooth_core::sketch::Sketch;
 use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::Task;
 use smooth_platform as os;
-use smooth_platform::image::Pixels;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -24,18 +31,30 @@ pub enum What {
     Island(Island),
     Home,
     Start,
-    /// The quick search in the upper part of the screen.
+    /// The quick search: a drop that comes out of the pill.
     Find,
+    /// Its line alone, on a glass of its own over Start.
+    Seek,
     Code,
     /// What was copied, to choose from.
     Clips,
     /// The screenshot that was just taken.
     Shot,
+    /// Something of that list, to draw on it or to write in it. `true`: it is that screenshot, and opens where that is.
+    Retouch(bool),
+    /// Links to files, and the talk with a phone.
+    Zone,
+    /// Where to let go of what is being dragged.
+    Drop,
     /// A new version, and what is new in it.
     Switcher,
     Quick(Quick),
     Widget(Island),
     Weather,
+    /// The lyrics in an island of their own.
+    Lyrics,
+    /// All the words of the song, beside the home panel.
+    Words,
     /// The windows of one app.
     Windows(String),
     /// One of them, taken from there by the pointer.
@@ -46,6 +65,17 @@ pub enum What {
     Welcome(u8),
 }
 
+impl What {
+    /// It comes out of the pill and hangs over it for as long as it is open.
+    pub fn hangs_off_the_pill(&self) -> bool {
+        matches!(self, What::Home | What::Code | What::Clips | What::Retouch(false) | What::Zone | What::Drop)
+    }
+    /// So does Start on a bar with few apps.
+    pub fn stands_over_the_pill(&self) -> bool {
+        self.hangs_off_the_pill() || *self == What::Start
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quick {
     Main,
@@ -54,6 +84,11 @@ pub enum Quick {
     Bluetooth,
     Sound,
     Power,
+    Hotspot,
+    /// On which screens the picture is.
+    Project,
+    /// Which tiles there are, and in which order.
+    Tiles,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -62,12 +97,23 @@ pub enum Menu {
     StartApp(String),
     /// Asks first: many uninstallers do not.
     Uninstall(String),
-    File(String),
+    /// A file or a folder, and whether it is a folder.
+    File(String, bool),
+    /// A project of VS Code, by its key.
+    Project(String),
+    /// Anything else that was found, by its title and what it is.
+    Result(String, &'static str),
     Bar,
     /// The languages to choose from.
     Language,
     Power,
     Stash(u64),
+    /// Where the lyrics show.
+    Lyrics,
+    /// A tile of the quick settings, and whether the page for them is open already.
+    Tile(Tile, bool),
+    /// A part of the quick settings, on the page where they are put in order.
+    Block(Block),
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
 }
@@ -77,16 +123,28 @@ pub enum Page {
     General,
     Look,
     Bar,
+    /// What stands on the bar.
+    Items,
     Home,
-    Search,
+    /// Music, its words, and sound.
+    Media,
     Alerts,
-    Keys,
+    Search,
+    Clips,
+    Files,
+    /// Windows and desktops.
+    Desks,
     Feeds,
+    Keys,
     Privacy,
     About,
 }
 impl Page {
-    pub const ALL: [Page; 10] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Feeds, Page::Privacy, Page::About];
+    #[rustfmt::skip]
+    pub const ALL: [Page; 15] = [
+        Page::General, Page::Look, Page::Bar, Page::Items, Page::Home, Page::Media, Page::Alerts, Page::Search, Page::Clips, Page::Files, Page::Desks, Page::Feeds, Page::Keys,
+        Page::Privacy, Page::About,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -111,6 +169,10 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+    /// What is written to a phone.
+    Talk,
+    /// A copied text that is being changed. The only one with many lines.
+    Touch,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -121,6 +183,10 @@ pub enum Slide {
     Seek,
     Tint,
     IconSize,
+    LyricsSize,
+    LyricsWidth,
+    FindWidth,
+    FindLines,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +227,8 @@ pub enum Act {
     ShowDesktop,
     CloseWindow(isize),
     OpenPlayer,
+    /// The next player comes to the front.
+    Another,
     Media(os::media::Cmd),
     Timer(i64),
     /// So many seconds more or less on the timer about to be started.
@@ -177,12 +245,21 @@ pub enum Act {
     Tab(Tab),
     /// Copy it and put it where the user was writing.
     Paste(u64),
+    /// The same, but only the words.
+    PastePlain(u64),
     StashCopy(u64),
     StashPin(u64),
     StashDelete(u64),
     StashClear,
     Sort(Sort),
-    /// Draw on a picture.
+    /// Keep a picture among those of the user.
+    StashSave(u64),
+    /// Retouch something in the list, right here.
+    Touch(u64),
+    Retouch(Touching),
+    /// A picture under the pencil: it is drawn on for as long as the button is held.
+    Sketch,
+    /// Draw on a picture in another program.
     Edit(String),
     TodoDone(usize),
     TodoDelete(usize),
@@ -196,15 +273,29 @@ pub enum Act {
     Month,
     EventDelete(usize),
     Field(Field),
+    /// Wait for the new keys of a shortcut, or do so no longer.
+    Record(Option<Shortcut>),
     Submit(Field),
+    /// Go on with the song from this line of its words.
+    Line(usize),
     Slide(Slide),
     Result(usize),
+    /// Open it in VS Code.
+    Code(Rc<Project>),
+    /// Something the file manager does with a file, in a process of its own.
+    OnFile(OnFile, String),
+    /// The file itself, to be pasted.
+    CopyFile(String),
+    EmptyBin,
     Session(Session),
     Wifi(bool),
     RefreshWifi,
     Bluetooth(bool),
     Connect(String, bool),
     Disconnect,
+    Hotspot(bool),
+    Switch(os::switches::Switch, bool),
+    Project(os::switches::Project),
     Output(String),
     Mixer,
     Mute,
@@ -224,6 +315,7 @@ pub enum Act {
     Reveal(String),
     Copy(String),
     Town(Town),
+    Zone(Zoned),
     Set(Change),
     Autostart(bool),
     /// Archives open in the built-in file manager, or in the program Windows has for them.
@@ -242,11 +334,24 @@ pub enum IconRef {
     Glyph(char),
     App(String),
     File(String),
+    /// A folder painted by us, for a project.
+    Folder(crate::folder::Folder),
+}
+
+/// What other programs have their say in: the menu of Explorer, and the windows that belong to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnFile {
+    Menu,
+    OpenWith,
+    Properties,
+    Delete,
 }
 
 #[derive(Clone)]
 pub struct Hit {
     pub title: String,
+    /// The letters of it that were typed.
+    pub lit: Vec<(usize, usize)>,
     pub sub: String,
     pub icon: IconRef,
     pub act: Act,
@@ -254,7 +359,51 @@ pub struct Hit {
     /// Further things to do: glyph, name, action.
     pub more: Vec<(char, &'static str, Act)>,
     pub score: i32,
+    /// What it is remembered by when it is chosen; empty: it is not.
+    pub key: String,
+    /// Where it is on this computer.
+    pub path: Option<String>,
+    pub folder: bool,
+    /// Nothing that a single Enter should do.
+    pub asks: bool,
 }
+impl Hit {
+    pub fn is_file(&self) -> bool {
+        self.key.starts_with("file:")
+    }
+    /// How to do it as administrator.
+    pub fn admin(&self) -> Option<Act> {
+        let program = |p: &&String| p.rsplit_once('.').is_some_and(|(_, e)| PROGRAMS.iter().any(|x| e.eq_ignore_ascii_case(x)));
+        let file = self.path.as_ref().filter(|p| self.is_file() && !self.folder && program(p)).map(|p| Act::Admin(p.clone()));
+        file.or_else(|| self.more.iter().find(|m| matches!(m.2, Act::Admin(_) | Act::Run(_, true))).map(|m| m.2.clone()))
+    }
+    /// How to get to the place it is in.
+    pub fn place(&self, st: &State) -> Option<Act> {
+        match &self.act {
+            Act::Launch(id) => crate::search::place(st, id).map(|p| p.2),
+            _ => self.path.clone().map(Act::Reveal),
+        }
+    }
+    /// What is worth copying about it.
+    pub fn copy(&self) -> Option<String> {
+        match &self.act {
+            Act::Copy(t) => Some(t.clone()),
+            Act::Url(u) if u.starts_with("http") => Some(u.clone()),
+            _ => self.path.clone(),
+        }
+    }
+}
+/// What was pressed so far of a new shortcut.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Recording {
+    pub of: Shortcut,
+    pub held: Mods,
+    /// Why the last keys were no good.
+    pub refused: Option<Refusal>,
+}
+
+/// Files that Windows can start as administrator.
+pub const PROGRAMS: [&str; 6] = ["exe", "bat", "cmd", "com", "lnk", "msc"];
 
 #[derive(Clone, Debug)]
 pub struct Timer {
@@ -269,6 +418,15 @@ impl Timer {
     }
 }
 
+/// Headphones that have just come or gone.
+#[derive(Clone, Debug)]
+pub struct Headset {
+    pub name: String,
+    pub in_ears: bool,
+    pub here: bool,
+    pub battery: Option<u8>,
+    pub until: Instant,
+}
 /// Something the pill says for a few seconds.
 #[derive(Clone, Debug)]
 pub struct Toast {
@@ -283,6 +441,8 @@ pub enum To {
     Sender,
     /// A thread of T3 Code.
     Thread(String),
+    /// A page of the drop zone.
+    Zone(Way),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -293,7 +453,71 @@ pub struct Code {
     pub until: Instant,
 }
 
-/// A screenshot the pill has on offer.
+/// Something of the stash that is being retouched. The original stays as it is.
+pub struct Touch {
+    pub id: u64,
+    pub of: Touched,
+    /// The finished picture is on its way into the list.
+    pub busy: bool,
+}
+pub enum Touched {
+    /// What it was, and what it says now is in the field for it.
+    /// `goal`: how far to the right the caret would like to be, as long as it is at that place.
+    Text { was: String, steps: Steps, written: RefCell<Written>, goal: Option<(usize, f32)> },
+    Picture { path: String, size: (u32, u32), sketch: Rc<Sketch>, tool: Tool, ink: usize },
+}
+impl Touch {
+    pub fn sketch(&self) -> Option<&Sketch> {
+        match &self.of {
+            Touched::Picture { sketch, .. } => Some(sketch),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tool {
+    #[default]
+    Pencil,
+    Crop,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Touching {
+    Tool(Tool),
+    /// A colour for the pencil, by its place.
+    Ink(usize),
+    Turn,
+    Mirror,
+    Undo,
+    Redo,
+    Done(Then),
+    /// Never mind.
+    Back,
+}
+/// What becomes of something that was retouched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Then {
+    /// It stays in the list, and that is all.
+    Keep,
+    Paste,
+    Copy,
+    /// It goes to the pictures of the user.
+    Save,
+}
+
+/// Tells that something was copied, in an island that comes and goes at the end of the bar.
+#[derive(Clone)]
+pub struct Told {
+    pub glyph: char,
+    /// A colour that was copied shows itself.
+    pub color: Option<Color>,
+    pub says: &'static str,
+    pub act: Act,
+    pub until: Instant,
+    /// Another one each time, even for the same words.
+    pub turn: u32,
+}
+
+/// A screenshot on offer, in an island of its own at the end of the bar.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shot {
     pub id: u64,
@@ -308,14 +532,21 @@ pub enum Pill {
     /// Agents that wait or work, when there is nothing else to tell.
     Agents,
     Volume,
+    Headset,
     Toast,
-    Shot,
     Code,
     Timer,
     Media,
     /// When it starts, and its title.
     Next(i64, String),
     Idle,
+}
+
+/// A player that waits behind another one.
+#[derive(Clone)]
+pub struct Behind {
+    pub track: os::media::Track,
+    pub cover: Option<crate::cover::Cover>,
 }
 
 pub struct State {
@@ -346,8 +577,16 @@ pub struct State {
     /// The program behind a player, as long as we run: it can be started again after its window was closed.
     pub player_files: HashMap<String, String>,
     pub track: Option<os::media::Track>,
+    /// Its words, if they were asked for and found, and which line is being sung.
+    pub lyrics: Option<Arc<Lyrics>>,
+    pub line: Option<usize>,
+    /// Where those lines are on the panel for them, and until when somebody looks around there by themselves.
+    pub sheet: std::cell::RefCell<Option<Rc<crate::views::lyrics::Sheet>>>,
+    pub reading: Option<Instant>,
     pub players: Vec<os::media::Player>,
-    pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
+    pub cover: Option<crate::cover::Cover>,
+    /// What the other players offer, the one that would be next first.
+    pub behind: Vec<Behind>,
     pub levels: [f32; os::audio::BANDS],
     pub sound: os::audio::Sound,
     pub mixer: bool,
@@ -357,6 +596,11 @@ pub struct State {
     /// The timer card sets the length of focus.
     pub focus_set: bool,
     pub net: os::net::Net,
+    pub switches: os::switches::Switches,
+    /// The tile that is being dragged, or a whole part of the panel.
+    pub tile_held: Option<crate::views::tiles::Piece>,
+    /// The page for the tiles never gets lower while it is open, or they would slide away under the pointer.
+    pub tile_rows: usize,
     pub battery: Option<os::power::Battery>,
     pub screens: Vec<os::power::Screen>,
     pub mode: Option<os::power::Mode>,
@@ -371,10 +615,15 @@ pub struct State {
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
     pub toast: Option<Toast>,
+    /// The panel that is open, as the pill has to know it: see `pill` and `views::bar::whole`.
+    pub open: Option<What>,
+    pub headset: Option<Headset>,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
     pub code: Option<Code>,
     pub shot: Option<Shot>,
+    pub told: Option<Told>,
+    pub touch: Option<Touch>,
     pub volume_until: Option<Instant>,
     pub tray: Vec<os::tray::Icon>,
 
@@ -384,6 +633,7 @@ pub struct State {
     pub own: Vec<OwnEvent>,
     pub todos: Vec<Todo>,
     pub stash: Stash,
+    pub zone: Zone,
     pub screen: ScreenTime,
     pub github: Vec<(Date, u8, u32)>,
     pub wallpaper: Option<Rc<Bitmap>>,
@@ -398,6 +648,18 @@ pub struct State {
     pub drafts: BTreeMap<Field, TextBox>,
     pub field: Option<Field>,
     pub results: Vec<Hit>,
+    /// The projects of VS Code; `None` where that is not installed.
+    pub projects: Option<Vec<Rc<Project>>>,
+    /// What was chosen before.
+    pub habits: Habits,
+    /// The one that asked first, and is waiting for a second Enter.
+    pub armed: Option<String>,
+    /// The settings wait for the new keys of a shortcut.
+    pub recording: Option<Recording>,
+    /// Can we go to another desktop ourselves?
+    pub desks: bool,
+    /// And with a swipe on the touchpad?
+    pub pad: bool,
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
     pub sort: Sort,
@@ -445,7 +707,12 @@ impl State {
             icons: Default::default(),
             wanted: Default::default(),
             track: None,
+            lyrics: None,
+            sheet: Default::default(),
+            reading: None,
+            line: None,
             player_files: HashMap::new(),
+            behind: vec![],
             players: vec![],
             cover: None,
             levels: Default::default(),
@@ -455,6 +722,9 @@ impl State {
             timer_exact: false,
             focus_set: false,
             net: Default::default(),
+            switches: Default::default(),
+            tile_held: None,
+            tile_rows: 0,
             battery: None,
             screens: vec![],
             mode: None,
@@ -467,8 +737,12 @@ impl State {
             notes: vec![],
             notes_denied: false,
             toast: None,
+            open: None,
+            headset: None,
             code: None,
             shot: None,
+            told: None,
+            touch: None,
             volume_until: None,
             tray: vec![],
             weather: None,
@@ -477,6 +751,7 @@ impl State {
             own: vec![],
             todos: vec![],
             stash: Default::default(),
+            zone: Zone::default(),
             screen: Default::default(),
             github: vec![],
             wallpaper: None,
@@ -489,6 +764,12 @@ impl State {
             drafts: Default::default(),
             field: None,
             results: vec![],
+            projects: None,
+            habits: Habits::default(),
+            armed: None,
+            recording: None,
+            desks: false,
+            pad: false,
             clips: vec![],
             sort: Sort::All,
             selected: 0,
@@ -516,6 +797,13 @@ impl State {
     }
     pub fn clock(&self, minutes: i64) -> String {
         smooth_core::date::clock(minutes, self.h24())
+    }
+    /// Whether `q` asks for the projects of VS Code, and there are any.
+    pub fn lists_projects_for(&self, q: &str) -> bool {
+        projects::asked(q).is_some() && self.projects.as_ref().is_some_and(|p| !p.is_empty())
+    }
+    pub fn lists_projects(&self) -> bool {
+        self.lists_projects_for(self.draft(Field::Search))
     }
     pub fn draft(&self, f: Field) -> &str {
         self.drafts.get(&f).map_or("", |t| t.text.as_str())
@@ -585,14 +873,13 @@ impl State {
     }
     pub fn pill(&self) -> Pill {
         let now = Instant::now();
-        let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
-        let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
+        // Under an open panel it keeps its height, or that would have to make room for it.
+        let room = !self.open.as_ref().is_some_and(What::stands_over_the_pill);
         if self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
-        } else if shot.is_some() && shot > toast {
-            // Of these two whichever came last.
-            Pill::Shot
-        } else if toast.is_some() {
+        } else if room && self.headset.as_ref().is_some_and(|h| h.until > now) {
+            Pill::Headset
+        } else if room && self.toast.as_ref().is_some_and(|t| t.until > now) {
             Pill::Toast
         } else if self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
@@ -608,6 +895,19 @@ impl State {
             Pill::Media
         } else {
             Pill::Idle
+        }
+    }
+    /// Whether all the words stand beside the home panel while that is open.
+    pub fn words_at_home(&self) -> bool {
+        self.cfg.lyrics_at_home() && self.lyrics.is_some() && self.track.is_some()
+    }
+    /// The line that is sung and the one after it. While there is only music, or nothing at all, the song and who it is by.
+    pub fn said(&self) -> Said {
+        let sung = self.lyrics.as_ref().filter(|_| self.track.as_ref().is_some_and(|t| t.playing)).and_then(|l| l.verse(self.line));
+        match (sung, &self.track) {
+            (Some(v), _) => Said { now: v.now.into(), next: v.next.into(), lasts: v.lasts as f32 },
+            (None, Some(t)) => Said { now: t.title.clone(), next: t.artist.clone(), lasts: f32::INFINITY },
+            (None, None) => Said { now: String::new(), next: String::new(), lasts: f32::INFINITY },
         }
     }
     /// T3 Code, if it is installed.
@@ -657,6 +957,20 @@ impl State {
 mod tests {
     use super::*;
     #[test]
+    fn a_card_of_headphones_waits_for_the_volume_and_for_nothing_else() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let now = Instant::now();
+        let card = |until| Some(Headset { name: "Buds".into(), in_ears: true, here: true, battery: None, until });
+        st.headset = card(now + Duration::from_secs(60));
+        st.timer = Some(Timer { total: 60, ends: now + Duration::from_secs(60), paused: None, focus: false });
+        assert_eq!(st.pill(), Pill::Headset);
+        // Whoever turns the volume has to see it.
+        st.volume_until = Some(now + Duration::from_secs(60));
+        assert_eq!(st.pill(), Pill::Volume);
+        (st.volume_until, st.headset) = (None, card(now));
+        assert_eq!(st.pill(), Pill::Timer);
+    }
+    #[test]
     fn the_chosen_name_goes_before_that_of_windows() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         st.user = "Ada Nowak".into();
@@ -686,6 +1000,49 @@ mod tests {
         // With a single bar nothing may go missing.
         st.cfg.bar.all_screens = false;
         assert_eq!(shown(&st, 1), "pin0 a2 b1");
+    }
+    #[test]
+    fn the_words_take_turns_with_the_name_of_the_song() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let says = |st: &State| (st.said().now, st.said().next);
+        let two = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(says(&st), two("", ""));
+        st.track = Some(os::media::Track {
+            id: 1,
+            app: "x".into(),
+            title: "Song".into(),
+            artist: "Singer".into(),
+            album: String::new(),
+            cover: None,
+            playing: true,
+            position: 0.0,
+            duration: 100.0,
+            at: Instant::now(),
+            can_next: true,
+            can_prev: true,
+            can_seek: true,
+        });
+        st.line = Some(1);
+        assert_eq!(says(&st), two("Song", "Singer"));
+        st.lyrics = Lyrics::parse("[00:10.00]One\n[00:12.00]Two\n[00:14.00]\n[00:40.00]Three").map(Arc::new);
+        for (line, now, next) in [(None, "Song", "Singer"), (Some(0), "One", "Two"), (Some(1), "Two", "Three"), (Some(2), "Song", "Singer"), (Some(3), "Three", ""), (Some(9), "Song", "Singer")] {
+            st.line = line;
+            assert_eq!(says(&st), two(now, next), "{line:?}");
+        }
+        st.line = Some(0);
+        st.track.as_mut().unwrap().playing = false;
+        assert_eq!(says(&st), two("Song", "Singer"), "nobody sings while it is paused");
+        // The icons next to the pill do not move with the words.
+        st.cfg.bar.lyrics = smooth_core::config::Lyrics::Pill;
+        let ctx = crate::ui::Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
+        let sh = smooth_compose::Gfx::fonts().unwrap();
+        let wide = |st: &State| crate::views::bar::size(st, &sh, ctx, Island::Pill);
+        let paused = wide(&st);
+        st.track.as_mut().unwrap().playing = true;
+        let sung = wide(&st);
+        st.lyrics = None;
+        st.track.as_mut().unwrap().title = "A much longer name than the one before".into();
+        assert_eq!((paused, sung), (sung, wide(&st)));
     }
     #[test]
     fn a_holiday_lasts_all_day() {

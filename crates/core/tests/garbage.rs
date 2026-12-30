@@ -44,6 +44,26 @@ fn feed(seeds: &[&str], mut f: impl FnMut(&str)) {
 }
 
 #[test]
+fn lyrics_and_song_names() {
+    feed(&["[offset:+250]\n[00:12.00][01:15.300]<00:12.00>La la\n[00:20]\n[999:59.999]x", "[00:01.00]ą\n[00:02:50] 歌\n[ti:x]"], |t| {
+        let Some(l) = lyrics::Lyrics::parse(t) else { return };
+        for at in [-1.0, 0.0, 12.0, 1e9] {
+            let line = l.at(at, None);
+            let _ = (l.verse(line), l.next(line), l.at(at, Some(usize::MAX)));
+        }
+    });
+    let mut other = vec![];
+    feed(&["Artist「Title」 (feat. A & B) - Live at X - 2011 Remaster [Official Video]", "AMV | A x B - Title // ft. C, D", "Ünï - \"Ça\" (Acoustic) {2013} VEVO"], |t| {
+        let s = song::Song { title: t.into(), artist: other.last().cloned().unwrap_or_default(), album: t.into(), seconds: 100.0, browser: true };
+        let r = song::readings(&s);
+        let f = song::Found { title: other.last().cloned(), artist: Some(t.into()), seconds: Some(100.0), words: Some("x".into()), ..Default::default() };
+        let _ = (song::asks(&s, &r), song::best(&s, &r, &[f]));
+        other = vec![t.to_string()];
+    });
+    feed(&[r#"[{"id":1,"trackName":"a","duration":2.5,"syncedLyrics":"[00:01.00]x"},{"id":2,"artistName":null}]"#, r#"{"id":1,"albumName":"a"}"#], |t| drop(song::found(t)));
+}
+
+#[test]
 fn calendars() {
     let (from, to) = (Date::new(2026, 12, 1), Date::new(2027, 2, 1));
     feed(

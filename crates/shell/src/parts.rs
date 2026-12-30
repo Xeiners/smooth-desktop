@@ -1,6 +1,7 @@
 //! The file manager and the task manager. They are in this program, but each runs in a process of its own, only while
 //! its window is open: closed they cost nothing, and what happens to them does not happen to the bar.
 //! What Windows is told about them holds only while we run, so without us Explorer and its Task Manager are simply back.
+use crate::state::OnFile;
 use smooth_core::color::Color;
 use smooth_core::config::{Config, Theme};
 use smooth_core::i18n::tr;
@@ -285,6 +286,18 @@ pub fn folder(path: &str) -> bool {
     // An address is no path, and asking for one may take long.
     let p = std::path::Path::new(path);
     p.is_absolute() && p.is_dir() && start(&format!("{FILES} {}", launch::quoted_arg(path)))
+}
+/// Have the file manager do something with a file, at a point of the screen. What other programs have added to Windows comes
+/// along with that, so it is never done in the bar.
+pub fn on_file(what: OnFile, path: &str, x: i32, y: i32) {
+    let name = match what {
+        OnFile::Menu => "menu",
+        OnFile::OpenWith => "open-with",
+        OnFile::Properties => "properties",
+        OnFile::Delete => "delete",
+    };
+    wins::let_forward();
+    start(&format!("{FILES} --on-file {name} {x} {y} {}", launch::quoted_arg(path)));
 }
 pub fn reveal(path: &str) {
     if !start(&format!("{FILES} /select,\"{path}\"")) {

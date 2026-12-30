@@ -210,7 +210,10 @@ pub fn uninstall() -> Done {
     call(Call::Quit);
     std::thread::sleep(Duration::from_millis(1500));
     crate::parts::give_folders();
+    crate::banner::give();
+    smooth_platform::boost::give_back_now();
     taskbar::restore();
+    smooth_platform::swipe::give_back_now();
     set_autostart(false)?;
     if keys_file().exists() {
         util::run(&exe().to_string_lossy(), "--keys-remove", true);

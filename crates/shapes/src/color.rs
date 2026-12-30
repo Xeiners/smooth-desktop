@@ -66,6 +66,38 @@ impl Color {
         let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         format!("#{:02x}{:02x}{:02x}", q(self.r), q(self.g), q(self.b))
     }
+    /// As style sheets and many programs write it: `rgb(47, 124, 246)`.
+    pub fn numbers(self) -> String {
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        format!("rgb({}, {}, {})", q(self.r), q(self.g), q(self.b))
+    }
+    /// One that somebody wrote down, in any of the usual ways: `#2f7cf6`, `#abc`, `rgb(47 124 246)`. Not one that can be seen
+    /// through, as it would not be the same without that.
+    pub fn read(s: &str) -> Option<Color> {
+        let s = s.trim();
+        if let Some(h) = s.strip_prefix('#') {
+            let full = match h.len() {
+                _ if !h.bytes().all(|b| b.is_ascii_hexdigit()) => return None,
+                3 => h.chars().flat_map(|c| [c, c]).collect(),
+                6 => h.to_string(),
+                8 if h[6..].eq_ignore_ascii_case("ff") => h[..6].to_string(),
+                _ => return None,
+            };
+            return Color::parse(&full);
+        }
+        if s.len() > 48 || !s.is_ascii() {
+            return None;
+        }
+        let low = s.to_ascii_lowercase();
+        let inside = low.strip_prefix("rgba").or_else(|| low.strip_prefix("rgb"))?.trim_start().strip_prefix('(')?.strip_suffix(')')?;
+        let parts: Vec<&str> = inside.split([',', ' ', '/']).filter(|p| !p.is_empty()).collect();
+        if !matches!((parts.len(), parts.get(3)), (3, _) | (4, Some(&("1" | "1.0" | "100%")))) {
+            return None;
+        }
+        let n: Vec<u8> = parts[..3].iter().filter_map(|p| p.parse().ok()).collect();
+        let [r, g, b] = n[..] else { return None };
+        Some(rgb((r as u32) << 16 | (g as u32) << 8 | b as u32))
+    }
     pub fn parse(s: &str) -> Option<Color> {
         let h = s.trim().trim_start_matches('#');
         (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok()).flatten().map(rgb)
@@ -208,6 +240,17 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_colour_is_read_however_it_is_written() {
+        let c = rgb(0x2f7cf6);
+        for s in ["#2f7cf6", " #2F7CF6 ", "#2f7cf6ff", "rgb(47, 124, 246)", "RGB(47 124 246)", "rgba(47,124,246,1)", "rgb(47 124 246 / 100%)"] {
+            assert_eq!(Color::read(s), Some(c), "{s}");
+        }
+        assert_eq!((Color::read("#abc"), c.numbers()), (Some(rgb(0xaabbcc)), "rgb(47, 124, 246)".into()));
+        for s in ["", "#", "#12", "#12345", "2f7cf6", "#ggg", "#+12", "#2f7cf680", "rgb(47, 124)", "rgb(47, 124, 300)", "rgba(1,2,3,0.5)", "rgb(1,2,3", "rgb 1 2 3", "hrgb(1,2,3)", "#é"] {
+            assert_eq!(Color::read(s), None, "{s}");
+        }
+    }
     #[test]
     fn hsl_round_trip() {
         for c in [0x336699, 0xffcc00, 0x10ff80, 0x7f7f7f, 0xd76689] {
